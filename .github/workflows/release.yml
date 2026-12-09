@@ -44,7 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with: { key: android }
       - name: Install cargo-quad-apk (maintained fork, needs Rust 1.95)
-        run: cargo +1.95.0 install --locked --git https://github.com/hoklims/cargo-quad-apk --rev bdb61325ce1aecf09ed8969690f53c86c846c118
+        run: cargo +1.95.0 install --locked --git https://github.com/hoklims/cargo-quad-apk --rev bdb61325ce1aecf09ed8969690f53c86c846c118 cargo-quad-apk
       - name: Build APK (unsigned)
         working-directory: crates/app
         run: cargo quad-apk build --release --nosign
