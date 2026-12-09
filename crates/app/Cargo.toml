@@ -1,0 +1,27 @@
+[package]
+name = "evobrain-app"
+description = "EvoBrain viewer: watch brains evolve (Android, macOS, Windows, Linux)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "evobrain-app"
+path = "src/main.rs"
+
+[dependencies]
+evobrain-core = { path = "../core" }
+macroquad = { version = "0.4", default-features = false }
+
+[package.metadata.android]
+package_name = "com.axeldinh.evobrain"
+label = "EvoBrain"
+version_code = 1
+build_targets = ["aarch64-linux-android"]
+min_sdk_version = 26
+android_version = 35
+target_sdk_version = 35
+fullscreen = false
+
+[package.metadata.android.activity_attributes]
+"android:screenOrientation" = "unspecified"

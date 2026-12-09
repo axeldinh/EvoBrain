@@ -1,0 +1,16 @@
+[package]
+name = "evobrain-core"
+description = "Evolving spiking brains in a 2D world: genome, development, plasticity, world."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+rayon = { workspace = true, optional = true }
+
+[features]
+default = ["parallel"]
+# Multithreaded agent updates. Results stay deterministic: each agent owns its RNG.
+parallel = ["dep:rayon"]

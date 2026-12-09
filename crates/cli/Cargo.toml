@@ -1,0 +1,12 @@
+[package]
+name = "evobrain-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "evobrain"
+path = "src/main.rs"
+
+[dependencies]
+evobrain-core = { path = "../core" }

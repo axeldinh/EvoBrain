@@ -1,0 +1,127 @@
+//! Headless runner for long evolutions.
+//!
+//! evobrain run   [--preset forage|learn] [--seed N] [--ticks N] [--every N]
+//!                [--csv log.csv] [--save world.json] [--load world.json]
+//!                [--config cfg.json]
+//! evobrain config [--preset NAME]      print a config file to edit
+
+use evobrain_core::stats::Window;
+use evobrain_core::{Config, World};
+use std::fs;
+use std::io::Write;
+use std::time::Instant;
+
+fn arg(args: &[String], name: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1).cloned())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let cmd = args.get(1).map(String::as_str).unwrap_or("help");
+    match cmd {
+        "run" => run(&args),
+        "config" => {
+            let preset = arg(&args, "--preset").unwrap_or_else(|| "forage".into());
+            let cfg =
+                Config::preset(&preset).unwrap_or_else(|| die(&format!("unknown preset {preset}")));
+            println!("{}", serde_json_pretty(&cfg));
+        }
+        _ => {
+            eprintln!(
+                "EvoBrain headless runner\n\n\
+                 evobrain run [--preset forage|learn] [--seed N] [--ticks N] [--every N]\n\
+                 \x20            [--csv log.csv] [--save world.json] [--load world.json] [--config cfg.json]\n\
+                 evobrain config [--preset NAME]   print an editable config"
+            );
+        }
+    }
+}
+
+fn serde_json_pretty(cfg: &Config) -> String {
+    cfg.to_json_pretty()
+}
+
+fn die(msg: &str) -> ! {
+    eprintln!("error: {msg}");
+    std::process::exit(1)
+}
+
+fn run(args: &[String]) {
+    let seed: u64 = arg(args, "--seed")
+        .map(|s| s.parse().unwrap_or_else(|_| die("bad seed")))
+        .unwrap_or(1);
+    let ticks: u64 = arg(args, "--ticks")
+        .map(|s| s.parse().unwrap_or_else(|_| die("bad ticks")))
+        .unwrap_or(200_000);
+    let every: u64 = arg(args, "--every")
+        .map(|s| s.parse().unwrap_or_else(|_| die("bad every")))
+        .unwrap_or(1000);
+
+    let mut world = if let Some(path) = arg(args, "--load") {
+        let s = fs::read_to_string(&path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+        World::from_json(&s).unwrap_or_else(|e| die(&format!("{path}: {e}")))
+    } else {
+        let cfg = if let Some(path) = arg(args, "--config") {
+            let s = fs::read_to_string(&path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+            Config::from_json(&s).unwrap_or_else(|e| die(&format!("{path}: {e}")))
+        } else {
+            let p = arg(args, "--preset").unwrap_or_else(|| "forage".into());
+            Config::preset(&p).unwrap_or_else(|| die(&format!("unknown preset {p}")))
+        };
+        World::new(cfg, seed)
+    };
+
+    let mut csv = arg(args, "--csv").map(|p| {
+        let mut f = fs::File::create(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        writeln!(f, "{}", Window::CSV_HEADER).unwrap();
+        f
+    });
+    let save = arg(args, "--save");
+
+    println!(
+        "{:>9} {:>5} {:>6} {:>7} {:>6} {:>7} {:>7} {:>6} {:>6} {:>8}",
+        "tick", "pop", "acc", "blind", "gen", "neurons", "syn", "types", "reseed", "ticks/s"
+    );
+    let t0 = Instant::now();
+    let mut last = Instant::now();
+    let start_tick = world.tick;
+    while world.tick - start_tick < ticks {
+        world.step();
+        if world.tick % every == 0 {
+            let w = world.snapshot();
+            let tps = every as f64 / last.elapsed().as_secs_f64();
+            last = Instant::now();
+            println!(
+                "{:>9} {:>5} {:>6.2} {:>7.2} {:>6.1} {:>7.1} {:>7.1} {:>6.2} {:>6} {:>8.0}",
+                w.tick,
+                w.population,
+                w.accuracy,
+                w.edible_share,
+                w.mean_generation,
+                w.mean_neurons,
+                w.mean_synapses,
+                w.mean_hidden_types,
+                w.reseeds,
+                tps
+            );
+            if let Some(f) = csv.as_mut() {
+                writeln!(f, "{}", w.csv_row()).unwrap();
+            }
+            if let Some(p) = &save {
+                if world.tick % (every * 20) == 0 {
+                    fs::write(p, world.to_json()).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+                }
+            }
+        }
+    }
+    if let Some(p) = &save {
+        fs::write(p, world.to_json()).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+    }
+    eprintln!(
+        "done: {} ticks in {:.1}s",
+        ticks,
+        t0.elapsed().as_secs_f64()
+    );
+}

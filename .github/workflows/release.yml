@@ -1,0 +1,141 @@
+name: Build and release
+on:
+  push:
+    branches: [main]
+  pull_request:          # build every proposed change too (artifacts only, nothing published)
+  workflow_dispatch:
+permissions:
+  contents: write
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - name: Short headless evolution (smoke test)
+        run: cargo run --release -p evobrain-cli -- run --ticks 20000 --every 5000
+
+  android:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: "28.2.13676358"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - name: Android SDK + NDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools platforms;android-35 build-tools;35.0.0 ndk;${{ env.NDK_VERSION }}"
+      - name: Export NDK_HOME / ANDROID_HOME
+        run: |
+          echo "NDK_HOME=${ANDROID_SDK_ROOT}/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
+      - name: Rust toolchains
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup toolchain install stable --profile minimal --target aarch64-linux-android
+          rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with: { key: android }
+      - name: Install cargo-quad-apk (maintained fork, needs Rust 1.95)
+        run: cargo +1.95.0 install --locked --git https://github.com/hoklims/cargo-quad-apk --rev bdb61325ce1aecf09ed8969690f53c86c846c118
+      - name: Build APK (unsigned)
+        working-directory: crates/app
+        run: cargo quad-apk build --release --nosign
+      - name: Sign (fixed key if the ANDROID_KEYSTORE_B64 secret is set, so updates install over the old app)
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          apk="$(find target/android-artifacts/release/apk -name '*.apk' ! -name '*_unaligned.apk' -print -quit)"
+          echo "Built: $apk"
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/release.jks"
+          else
+            echo "::warning::No ANDROID_KEYSTORE_B64 secret: this APK gets a new signing key, so installing it over an older EvoBrain needs an uninstall first (which erases the saved world)."
+            KS_PASS=android
+            keytool -genkey -keystore "$RUNNER_TEMP/release.jks" -storepass "$KS_PASS" -keypass "$KS_PASS" \
+              -alias evobrain -dname "CN=EvoBrain" -keyalg RSA -keysize 2048 -validity 10000
+          fi
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/release.jks" \
+            --ks-pass "pass:$KS_PASS" --out EvoBrain.apk "$apk"
+          "$ANDROID_SDK_ROOT/build-tools/35.0.0/apksigner" verify EvoBrain.apk
+          ls -la EvoBrain.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: EvoBrain.apk, path: EvoBrain.apk }
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, asset: EvoBrain-macOS-AppleSilicon.dmg }
+          - { os: windows-latest, asset: EvoBrain-Windows.zip }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release -p evobrain-app -p evobrain-cli
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          app=out/EvoBrain.app
+          mkdir -p $app/Contents/MacOS
+          cp target/release/evobrain-app $app/Contents/MacOS/EvoBrain
+          cp target/release/evobrain out/evobrain-cli
+          cat > $app/Contents/Info.plist <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>EvoBrain</string>
+            <key>CFBundleDisplayName</key><string>EvoBrain</string>
+            <key>CFBundleIdentifier</key><string>com.axeldinh.evobrain</string>
+            <key>CFBundleExecutable</key><string>EvoBrain</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>0.1.0</string>
+            <key>CFBundleVersion</key><string>1</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict></plist>
+          PLIST
+          codesign --force --deep -s - $app
+          hdiutil create -volname EvoBrain -srcfolder out -ov -format UDZO ${{ matrix.asset }}
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p out/EvoBrain
+          cp target/release/evobrain-app.exe out/EvoBrain/EvoBrain.exe
+          cp target/release/evobrain.exe out/EvoBrain/evobrain-cli.exe
+          cd out && 7z a -tzip ../${{ matrix.asset }} EvoBrain > /dev/null
+      - uses: actions/upload-artifact@v4
+        with: { name: '${{ matrix.asset }}', path: '${{ matrix.asset }}' }
+
+  publish:
+    needs: [test, android, desktop]
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.test.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: dist, merge-multiple: true }
+      - run: ls -la dist
+      - name: Publish as the "latest" release (direct download links)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: EvoBrain (latest build)
+          body: |
+            Android: download EvoBrain.apk on your phone and open it to install.
+            Mac (Apple Silicon): download EvoBrain-macOS-AppleSilicon.dmg and drag EvoBrain to Applications. It isn't notarised by Apple: the first time, macOS says it "could not verify" it. Click Done, then System Settings → Privacy & Security → "EvoBrain was blocked" → Open Anyway. Or in Terminal: xattr -dr com.apple.quarantine /Applications/EvoBrain.app
+            Windows: download EvoBrain-Windows.zip, unzip, run EvoBrain.exe. If SmartScreen warns, choose "More info" → "Run anyway" (the app isn't signed).
+            The desktop downloads also include evobrain-cli, the headless runner for long evolutions.
+          files: dist/*
+          make_latest: true
