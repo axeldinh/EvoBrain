@@ -520,6 +520,15 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("synapses", GREEN, |w| Some(w.mean_synapses))],
             ),
             chart(
+                "Synapse work",
+                "Synapse updates per agent per tick; dashed: updating them all",
+                Number,
+                vec![
+                    s("updates", BLUE, |w| Some(w.synapse_updates_per_tick)),
+                    dashed("all", FAINT, |w| Some(w.mean_synapses)),
+                ],
+            ),
+            chart(
                 "Hidden neuron types",
                 "Kinds of neurons that are neither eyes nor wheels",
                 Number,

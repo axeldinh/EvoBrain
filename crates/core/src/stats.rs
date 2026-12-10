@@ -154,6 +154,14 @@ pub struct Window {
     /// Share of neurons that are inhibitory.
     #[serde(default)]
     pub inhibitory_share: f32,
+    /// Synapse updates per agent per tick (life average): the brains' real
+    /// work. Updating every synapse every tick would cost `mean_synapses`.
+    #[serde(default)]
+    pub synapse_updates_per_tick: f32,
+    /// Synapse updates per tick ÷ synapses: the share of a full update
+    /// that is actually done (lower = cheaper brains).
+    #[serde(default)]
+    pub synapse_update_share: f32,
 
     // --- Eyes ---
     /// Environment level (see `config::level_info`).
@@ -195,11 +203,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4}",
             self.tick,
             self.population,
             self.good_colour,
@@ -247,6 +255,8 @@ impl Window {
             self.centre_share,
             csv_opt(self.selectivity),
             self.inhibitory_sensor_share,
+            self.synapse_updates_per_tick,
+            self.synapse_update_share,
         )
     }
 }
@@ -331,6 +341,15 @@ impl Stats {
                 }
             }
             neurons += a.brain.len();
+        }
+
+        // Brain work.
+        let (mut upd_per_tick, mut syn_total) = (0.0f32, 0.0f32);
+        for a in agents {
+            if a.brain.ticks > 0 {
+                upd_per_tick += a.brain.synapse_updates as f32 / a.brain.ticks as f32;
+                syn_total += a.brain.synapse_count() as f32;
+            }
         }
 
         // Eyes: which world values the sensor neurons read.
@@ -436,6 +455,12 @@ impl Stats {
             blue_share: channel[2] as f32 / retina,
             centre_share: centre as f32 / retina,
             inhibitory_sensor_share: share(inhib_sensors as u64, sensors as u64).unwrap_or(0.0),
+            synapse_updates_per_tick: upd_per_tick / n,
+            synapse_update_share: if syn_total > 0.0 {
+                upd_per_tick / syn_total
+            } else {
+                0.0
+            },
         };
         self.reseeds_at_last_window = self.reseeds;
         w

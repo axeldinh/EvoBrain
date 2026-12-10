@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 pub struct Rng {
     state: u64,
     inc: u64,
+    /// Second value of the last Box–Muller pair, not yet used.
+    #[serde(default)]
+    spare: Option<f32>,
 }
 
 impl Rng {
@@ -16,6 +19,7 @@ impl Rng {
         let mut r = Rng {
             state: 0,
             inc: (seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) << 1) | 1,
+            spare: None,
         };
         r.next_u32();
         r.state = r.state.wrapping_add(seed);
@@ -64,11 +68,17 @@ impl Rng {
         self.f32() < p
     }
 
-    /// Standard normal (Box–Muller).
+    /// Standard normal (Box–Muller; each pair gives two values).
     pub fn normal(&mut self) -> f32 {
+        if let Some(z) = self.spare.take() {
+            return z;
+        }
         let u1 = self.f32().max(1e-7);
         let u2 = self.f32();
-        (-2.0 * u1.ln()).sqrt() * (std::f32::consts::TAU * u2).cos()
+        let r = (-2.0 * u1.ln()).sqrt();
+        let (s, c) = (std::f32::consts::TAU * u2).sin_cos();
+        self.spare = Some(r * s);
+        r * c
     }
 }
 

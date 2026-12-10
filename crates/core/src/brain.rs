@@ -9,6 +9,18 @@
 //!   dopamine is present (three-factor learning).
 //! * Structural plasticity: neurons that are active together and close on
 //!   the sheet grow new synapses; weak old synapses are pruned.
+//!
+//! Speed: synapses are updated *lazily*. A synapse is only touched when its
+//! pre- or postsynaptic neuron spikes; it then catches up on the ticks it
+//! missed in one step. Between two touches its eligibility only decays and
+//! dopamine is the same for every synapse, so the weight change over the gap
+//! is a closed-form sum read from a running dopamine sum (`Sums`). Every
+//! [`FLUSH`] ticks all synapses catch up and the sums restart. The result is
+//! the same as updating every synapse every tick ([`Brain::step_reference`],
+//! kept for tests and benchmarks). To keep it exact when weights hit 0 or
+//! `w_max`, all synapses also catch up whenever dopamine changes sign (rare:
+//! after a meal of the other kind), so within a gap a weight only moves one
+//! way and clamping once at the end equals clamping every tick.
 
 use crate::genome::{Genome, Role, N_MOTORS};
 use crate::rng::Rng;
@@ -22,6 +34,96 @@ pub struct Synapse {
     pub elig: f32,
     /// Ticks since this synapse was created.
     pub age: u32,
+    /// Tick (counted from the last flush) up to which `w` and `elig` are
+    /// current. See the module docs.
+    #[serde(default)]
+    pub t: u16,
+}
+
+/// All synapses catch up and the running sums restart every `FLUSH` ticks.
+pub const FLUSH: usize = 64;
+
+/// Running sums since the last flush, indexed by tick k (k = 0 is the
+/// flush): `dop[k]` = sum over ticks i in 1..=k of (learning rate ×
+/// dopamine at i) × e^i, `epow[k]` = e^k and `einv[k]` = e^-k, where e is the
+/// eligibility decay per tick.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Sums {
+    dop: Vec<f64>,
+    epow: Vec<f64>,
+    einv: Vec<f64>,
+}
+
+impl Sums {
+    fn len(&self) -> usize {
+        self.dop.len()
+    }
+    fn reset(&mut self) {
+        self.dop.clear();
+        self.epow.clear();
+        self.einv.clear();
+        self.dop.push(0.0);
+        self.epow.push(1.0);
+        self.einv.push(1.0);
+    }
+    fn push(&mut self, e: f64, lr_d: f64) {
+        let k = self.dop.len() - 1;
+        let epow = self.epow[k] * e;
+        self.epow.push(epow);
+        self.einv.push(self.einv[k] / e);
+        self.dop.push(self.dop[k] + lr_d * epow);
+    }
+}
+
+/// Bring a synapse up to date at tick `j` (counted from the last flush),
+/// assuming no spike touched it in between.
+#[inline]
+fn catch_up(syn: &mut Synapse, j: usize, sums: &Sums, plast: f32, w_max: f32) {
+    let t = syn.t as usize;
+    if j <= t {
+        return;
+    }
+    if syn.elig != 0.0 {
+        let elig = syn.elig as f64;
+        let einv_t = sums.einv[t];
+        let dw = elig * einv_t * (sums.dop[j] - sums.dop[t]) * plast as f64;
+        if dw != 0.0 {
+            syn.w = (syn.w + dw as f32).clamp(0.0, w_max);
+        }
+        syn.elig = (elig * einv_t * sums.epow[j]) as f32;
+    }
+    syn.t = j as u16;
+}
+
+/// Tick `j` for a synapse touched by a spike: catch up to the tick before,
+/// then do tick `j` exactly as the dense update does (decay, add the STDP
+/// change `d`, apply dopamine `lr_d`, clamp). A second touch in the same
+/// tick only adds its own change.
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn touch(
+    syn: &mut Synapse,
+    j: usize,
+    d: f32,
+    lr_d: f32,
+    e: f32,
+    sums: &Sums,
+    plast: f32,
+    w_max: f32,
+) {
+    if (syn.t as usize) < j {
+        catch_up(syn, j - 1, sums, plast, w_max);
+        syn.elig = syn.elig * e + d;
+        if lr_d != 0.0 {
+            syn.w = (syn.w + lr_d * plast * syn.elig).clamp(0.0, w_max);
+        }
+        syn.t = j as u16;
+    } else {
+        syn.elig += d;
+        if lr_d != 0.0 {
+            syn.w = (syn.w + lr_d * plast * d).clamp(0.0, w_max);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -46,6 +148,29 @@ pub struct Brain {
     pub ticks: u32,
     pub synapses_grown: u32,
     pub synapses_pruned: u32,
+    /// Synapse updates done during life (lazy catch-ups, flushes, deliveries):
+    /// the brain's real work. A dense update would do `synapse_count()` per
+    /// tick.
+    #[serde(default)]
+    pub synapse_updates: u64,
+
+    // Lazy plasticity state (see module docs).
+    #[serde(default)]
+    sums: Sums,
+    /// Incoming synapses of neuron i: `inc[inc_start[i]..inc_start[i + 1]]`,
+    /// each (pre, index in `out[pre]`). Rebuilt when the wiring changes;
+    /// not saved.
+    #[serde(skip)]
+    inc: Vec<(u16, u32)>,
+    #[serde(skip)]
+    inc_start: Vec<u32>,
+    #[serde(skip)]
+    inc_ok: bool,
+    #[serde(skip)]
+    fired: Vec<u16>,
+    /// Sign of dopamine since the last flush (0 = none yet).
+    #[serde(default)]
+    dop_sign: i8,
 
     // Per-neuron parameters cached from the genome.
     decay: Vec<f32>,
@@ -107,6 +232,7 @@ impl Brain {
                             w,
                             elig: 0.0,
                             age: 0,
+                            t: 0,
                         });
                     }
                 }
@@ -143,6 +269,13 @@ impl Brain {
             ticks: 0,
             synapses_grown: 0,
             synapses_pruned: 0,
+            synapse_updates: 0,
+            sums: Sums::default(),
+            inc: Vec::new(),
+            inc_start: Vec::new(),
+            inc_ok: false,
+            fired: Vec::new(),
+            dop_sign: 0,
         }
     }
 
@@ -170,6 +303,53 @@ impl Brain {
         structural_period: u32,
         rng: &mut Rng,
     ) -> [f32; N_MOTORS] {
+        self.begin_tick(sensors, reward, dopamine_decay, rng);
+        self.learn_lazy(g);
+        self.end_tick(g, structural_period, rng)
+    }
+
+    /// The same tick with the plain algorithm: every synapse updated every
+    /// tick. Slow; kept to check and benchmark [`Brain::step`]. Do not mix
+    /// the two on one brain.
+    #[doc(hidden)]
+    pub fn step_reference(
+        &mut self,
+        g: &Genome,
+        sensors: &[f32],
+        reward: f32,
+        dopamine_decay: f32,
+        structural_period: u32,
+        rng: &mut Rng,
+    ) -> [f32; N_MOTORS] {
+        self.begin_tick(sensors, reward, dopamine_decay, rng);
+        self.learn_dense(g);
+        self.end_tick(g, structural_period, rng)
+    }
+
+    /// Bring every synapse up to date and restart the running sums. Call
+    /// before reading `w` or `elig` if they must be exact (they are at most
+    /// [`FLUSH`] ticks behind otherwise).
+    pub fn settle(&mut self, g: &Genome) {
+        self.settle_to(g.w_max);
+    }
+
+    fn settle_to(&mut self, w_max: f32) {
+        let j = self.sums.len().saturating_sub(1);
+        if j > 0 {
+            for o in self.out.iter_mut() {
+                for syn in o.iter_mut() {
+                    catch_up(syn, j, &self.sums, self.plast[syn.post as usize], w_max);
+                    syn.t = 0;
+                }
+            }
+            self.synapse_updates += self.synapse_count() as u64;
+        }
+        self.sums.reset();
+        self.dop_sign = 0;
+    }
+
+    /// Dopamine, sensor drive, membrane update and spikes.
+    fn begin_tick(&mut self, sensors: &[f32], reward: f32, dopamine_decay: f32, rng: &mut Rng) {
         let n = self.len();
         self.dopamine = self.dopamine * dopamine_decay + reward;
 
@@ -180,7 +360,7 @@ impl Brain {
         }
 
         // 2. Membrane update and spikes.
-        let mut spikes = 0u32;
+        self.fired.clear();
         for i in 0..n {
             if self.refr[i] > 0 {
                 self.refr[i] -= 1;
@@ -196,18 +376,22 @@ impl Brain {
                 self.spiked[i] = true;
                 self.v[i] = 0.0;
                 self.refr[i] = self.refractory[i];
-                spikes += 1;
+                self.fired.push(i as u16);
             } else {
                 self.spiked[i] = false;
                 self.v[i] = v.max(-self.thr[i]);
             }
         }
-        self.spikes_last_tick = spikes;
+        self.spikes_last_tick = self.fired.len() as u32;
         for x in self.input.iter_mut() {
             *x = 0.0;
         }
+    }
 
-        // 3. Spike delivery + three-factor STDP (uses traces from before this tick).
+    /// Step 3, spike delivery and three-factor STDP, on every synapse
+    /// every tick (uses traces from before this tick).
+    fn learn_dense(&mut self, g: &Genome) {
+        let n = self.len();
         let elig_decay = (-1.0 / g.elig_tau.max(1.0)).exp();
         let lr_d = g.learning_rate * self.dopamine;
         let learn = lr_d.abs() > 1e-7;
@@ -230,7 +414,99 @@ impl Brain {
                 }
             }
         }
+        self.synapse_updates += self.synapse_count() as u64;
+    }
 
+    /// Step 3 as in [`Brain::learn_dense`], but only synapses of neurons
+    /// that spiked are touched; they catch up on the ticks they missed.
+    fn learn_lazy(&mut self, g: &Genome) {
+        if self.sums.len() == 0 {
+            self.settle_to(g.w_max);
+        }
+        if !self.inc_ok {
+            self.rebuild_incoming();
+        }
+        let lr_d = g.learning_rate * self.dopamine;
+        let lr_d = if lr_d.abs() > 1e-7 { lr_d } else { 0.0 };
+        // Dopamine changed sign: everybody catches up first (see module docs).
+        let sign = if lr_d > 0.0 { 1 } else if lr_d < 0.0 { -1 } else { 0 };
+        if sign != 0 {
+            if self.dop_sign != 0 && self.dop_sign != sign {
+                self.settle_to(g.w_max);
+            }
+            self.dop_sign = sign;
+        }
+        // This tick's entry in the running sums.
+        let e = (-1.0 / g.elig_tau.max(1.0) as f64).exp();
+        let j = self.sums.len();
+        self.sums.push(e, lr_d as f64);
+        let e = e as f32;
+        let sums = &self.sums;
+        let w_max = g.w_max;
+        let mut touched = 0u64;
+
+        // Presynaptic spikes: deliver (with the weight from before this
+        // tick, as the dense update does), then depress.
+        for &pre in &self.fired {
+            let pre = pre as usize;
+            let sign = self.sign[pre];
+            for syn in self.out[pre].iter_mut() {
+                let post = syn.post as usize;
+                let plast = self.plast[post];
+                catch_up(syn, j - 1, sums, plast, w_max);
+                self.input[post] += sign * syn.w;
+                let d = -g.a_minus * self.trace[post];
+                touch(syn, j, d, lr_d, e, sums, plast, w_max);
+            }
+            touched += self.out[pre].len() as u64;
+        }
+        // Postsynaptic spikes: potentiate incoming synapses.
+        for &post in &self.fired {
+            let post = post as usize;
+            let plast = self.plast[post];
+            let range = self.inc_start[post] as usize..self.inc_start[post + 1] as usize;
+            touched += range.len() as u64;
+            for &(pre, k) in &self.inc[range] {
+                let pre = pre as usize;
+                let syn = &mut self.out[pre][k as usize];
+                let d = g.a_plus * self.trace[pre];
+                touch(syn, j, d, lr_d, e, sums, plast, w_max);
+            }
+        }
+        self.synapse_updates += touched;
+        if j >= FLUSH {
+            self.settle_to(w_max);
+        }
+    }
+
+    fn rebuild_incoming(&mut self) {
+        let n = self.len();
+        self.inc_start.clear();
+        self.inc_start.resize(n + 1, 0);
+        for o in &self.out {
+            for syn in o {
+                self.inc_start[syn.post as usize + 1] += 1;
+            }
+        }
+        for i in 0..n {
+            self.inc_start[i + 1] += self.inc_start[i];
+        }
+        self.inc.clear();
+        self.inc.resize(self.inc_start[n] as usize, (0, 0));
+        let mut fill = self.inc_start.clone();
+        for (pre, o) in self.out.iter().enumerate() {
+            for (k, syn) in o.iter().enumerate() {
+                let p = syn.post as usize;
+                self.inc[fill[p] as usize] = (pre as u16, k as u32);
+                fill[p] += 1;
+            }
+        }
+        self.inc_ok = true;
+    }
+
+    /// Traces, rates, structural plasticity and motors.
+    fn end_tick(&mut self, g: &Genome, structural_period: u32, rng: &mut Rng) -> [f32; N_MOTORS] {
+        let n = self.len();
         // 4. Traces and rates.
         let trace_decay = (-1.0 / g.trace_tau.max(1.0)).exp();
         for i in 0..n {
@@ -239,9 +515,12 @@ impl Brain {
             self.rate[i] = self.rate[i] * 0.9 + 0.1 * s;
         }
 
-        // 5. Structural plasticity, now and then.
+        // 5. Structural plasticity, now and then (on settled weights).
         self.ticks += 1;
         if structural_period > 0 && self.ticks % structural_period == 0 {
+            if self.sums.len() > 0 {
+                self.settle_to(g.w_max);
+            }
             self.rewire(g, structural_period, rng);
         }
 
@@ -266,7 +545,11 @@ impl Brain {
             }
             let before = o.len();
             o.retain(|s| !(s.w < g.prune_below && s.age > 400));
-            self.synapses_pruned += (before - o.len()) as u32;
+            let pruned = before - o.len();
+            if pruned > 0 {
+                self.synapses_pruned += pruned as u32;
+                self.inc_ok = false;
+            }
         }
         if n < 2 {
             return;
@@ -305,10 +588,59 @@ impl Brain {
                 w: g.growth_weight.min(g.w_max),
                 elig: 0.0,
                 age: 0,
+                t: 0,
             });
             self.synapses_grown += 1;
+            self.inc_ok = false;
         }
     }
+}
+
+/// A big brain for benchmarks and tests: a 16×16 sensor patch, `hidden`
+/// hidden neurons (80% excitatory) with local wiring, and two motor
+/// populations. About 50 synapses per neuron.
+#[doc(hidden)]
+pub fn benchmark_genome(rng: &mut Rng, hidden: u16) -> Genome {
+    use crate::genome::{ConnRule, NeuronType, N_BODY};
+    let mut g = Genome::random(rng, 12);
+    g.types.clear();
+    g.rules.clear();
+    g.max_out = 64;
+    g.learning_rate = 0.005;
+    g.w_max = 1.0;
+    g.growth_weight = 0.05;
+    g.elig_tau = 200.0;
+    g.growth_rate = 0.05;
+    let ty = |id: u32, role: Role, count: u16, x: f32, spread: f32, exc: bool| NeuronType {
+        id,
+        role,
+        count,
+        excitatory: exc,
+        threshold: 1.0,
+        tau: 10.0,
+        refractory: 2,
+        x,
+        y: 0.5,
+        spread,
+        gain: 0.2,
+        noise: if matches!(role, Role::Sensor(_)) { 0.3 } else { 0.06 },
+        plasticity: 1.0,
+    };
+    let exc = (hidden as f32 * 0.8) as u16;
+    g.types.push(ty(0, Role::Sensor(N_BODY as u16), 256, 0.1, 0.08, true));
+    g.types.push(ty(1, Role::Hidden, exc, 0.5, 0.2, true));
+    g.types.push(ty(2, Role::Hidden, hidden - exc, 0.5, 0.2, false));
+    g.types.push(ty(3, Role::Motor(0), 20, 0.9, 0.05, true));
+    g.types.push(ty(4, Role::Motor(1), 20, 0.9, 0.05, true));
+    g.next_id = 5;
+    let rule = |from, to, prob, weight, radius| ConnRule { from, to, prob, weight, radius };
+    g.rules.push(rule(0, 1, 0.3, 0.3, 0.15));
+    g.rules.push(rule(1, 1, 0.5, 0.03, 0.06));
+    g.rules.push(rule(1, 2, 0.5, 0.1, 0.06));
+    g.rules.push(rule(2, 1, 0.5, 0.6, 0.06));
+    g.rules.push(rule(1, 3, 0.2, 0.3, 0.5));
+    g.rules.push(rule(1, 4, 0.2, 0.3, 0.5));
+    g
 }
 
 #[cfg(test)]
@@ -369,5 +701,44 @@ mod tests {
         }
         assert!(m[0] > 0.05, "motor 0 should be driven, got {m:?}");
         assert!(m[1] < 1e-6, "motor 1 has no input, got {m:?}");
+    }
+
+    /// The lazy update gives the same weights and spikes as updating every
+    /// synapse every tick.
+    #[test]
+    fn lazy_matches_dense() {
+        let mut rng = Rng::new(3);
+        let g = benchmark_genome(&mut rng, 400);
+        let mut a = Brain::develop(&g, &mut rng);
+        let mut b = a.clone();
+        let (mut ra, mut rb) = (Rng::new(9), Rng::new(9));
+        let sensors = vec![0.6f32; 40];
+        let mut same_spikes = 0;
+        let ticks = 600;
+        for t in 0..ticks {
+            let reward = match t % 97 {
+                0 => 1.0,
+                50 => -1.0,
+                _ => 0.0,
+            };
+            a.step(&g, &sensors, reward, 0.97, 150, &mut ra);
+            b.step_reference(&g, &sensors, reward, 0.97, 150, &mut rb);
+            if a.spiked == b.spiked {
+                same_spikes += 1;
+            }
+        }
+        assert!(same_spikes >= ticks * 9 / 10, "spikes diverged: {same_spikes}/{ticks}");
+        a.settle(&g);
+        let (mut max_dw, mut sum_w) = (0.0f32, 0.0f32);
+        for (oa, ob) in a.out.iter().zip(&b.out) {
+            assert_eq!(oa.len(), ob.len());
+            for (sa, sb) in oa.iter().zip(ob) {
+                max_dw = max_dw.max((sa.w - sb.w).abs());
+                sum_w += sb.w;
+            }
+        }
+        assert!(sum_w > 0.0);
+        assert!(max_dw < 1e-3, "weights differ by {max_dw}");
+        assert!(a.synapse_updates < b.synapse_updates / 3);
     }
 }

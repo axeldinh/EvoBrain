@@ -5,6 +5,7 @@
 //!                [--csv log.csv] [--save world.json] [--load world.json]
 //!                [--config cfg.json]
 //! evobrain config [--preset NAME]      print a config file to edit
+//! evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense
 
 use evobrain_core::stats::Window;
 use evobrain_core::{Config, World};
@@ -23,6 +24,7 @@ fn main() {
     let cmd = args.get(1).map(String::as_str).unwrap_or("help");
     match cmd {
         "run" => run(&args),
+        "bench" => bench(&args),
         "config" => {
             let preset = arg(&args, "--preset").unwrap_or_else(|| "forage".into());
             let cfg =
@@ -34,7 +36,8 @@ fn main() {
                 "EvoBrain headless runner\n\n\
                  evobrain run [--preset level1..level4|forage|learn] [--level N] [--seed N] [--ticks N] [--every N]\n\
                  \x20            [--csv log.csv] [--save world.json] [--load world.json] [--config cfg.json]\n\
-                 evobrain config [--preset NAME]   print an editable config"
+                 evobrain config [--preset NAME]   print an editable config\n\
+                 evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense synapse updates"
             );
         }
     }
@@ -86,7 +89,7 @@ fn run(args: &[String]) {
     let save = arg(args, "--save");
 
     println!(
-        "{:>3} {:>9} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6} {:>7} {:>6} {:>5} {:>5} {:>6} {:>6} {:>8}",
+        "{:>3} {:>9} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6} {:>7} {:>6} {:>5} {:>5} {:>6} {:>6} {:>6} {:>8} {:>8}",
         "lvl",
         "tick",
         "pop",
@@ -104,6 +107,8 @@ fn run(args: &[String]) {
         "pix",
         "brain%",
         "reseed",
+        "upd",
+        "µs/agent",
         "ticks/s"
     );
     let t0 = Instant::now();
@@ -117,7 +122,7 @@ fn run(args: &[String]) {
             last = Instant::now();
             let opt = |v: Option<f32>| v.map(|x| format!("{x:.2}")).unwrap_or("-".into());
             println!(
-                "{:>3} {:>9} {:>5} {:>5.2} {:>5.2} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6.1} {:>7.1} {:>6.1} {:>5.1} {:>5.1} {:>6.0} {:>6} {:>8.0}",
+                "{:>3} {:>9} {:>5} {:>5.2} {:>5.2} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6.1} {:>7.1} {:>6.1} {:>5.1} {:>5.1} {:>6.0} {:>6} {:>6.1} {:>8.1} {:>8.0}",
                 w.level,
                 w.tick,
                 w.population,
@@ -135,6 +140,8 @@ fn run(args: &[String]) {
                 w.mean_retina_pixels,
                 w.brain_energy_share * 100.0,
                 w.reseeds,
+                w.synapse_updates_per_tick,
+                1e6 / (tps * w.population.max(1) as f64),
                 tps
             );
             if let Some(f) = csv.as_mut() {
@@ -155,4 +162,69 @@ fn run(args: &[String]) {
         ticks,
         t0.elapsed().as_secs_f64()
     );
+}
+
+/// One big brain (default 2,000 hidden neurons) run with the lazy synapse
+/// update and with the dense reference, same seed and inputs.
+fn bench(args: &[String]) {
+    use evobrain_core::brain::{benchmark_genome, Brain};
+    use evobrain_core::rng::Rng;
+    let hidden: u16 = arg(args, "--hidden")
+        .map(|s| s.parse().unwrap_or_else(|_| die("bad hidden")))
+        .unwrap_or(2000);
+    let ticks: u32 = arg(args, "--ticks")
+        .map(|s| s.parse().unwrap_or_else(|_| die("bad ticks")))
+        .unwrap_or(2000);
+    // Sensor input level: higher = busier brain.
+    let drive: f32 = arg(args, "--drive")
+        .map(|s| s.parse().unwrap_or_else(|_| die("bad drive")))
+        .unwrap_or(1.0);
+    let mut rng = Rng::new(1);
+    let g = benchmark_genome(&mut rng, hidden);
+    let brain = Brain::develop(&g, &mut rng);
+    println!(
+        "brain: {} neurons, {} synapses ({:.0} per neuron), {} ticks",
+        brain.len(),
+        brain.synapse_count(),
+        brain.synapse_count() as f32 / brain.len() as f32,
+        ticks
+    );
+    // Inputs: a patch of 40 values that changes slowly; a meal now and then.
+    let mut results = Vec::new();
+    for dense in [true, false] {
+        let mut b = brain.clone();
+        let mut r = Rng::new(7);
+        let mut sensors = vec![0.0f32; 40];
+        let mut spikes = 0u64;
+        let t0 = Instant::now();
+        for t in 0..ticks {
+            if t % 20 == 0 {
+                for x in sensors.iter_mut() {
+                    *x = drive * r.f32();
+                }
+            }
+            let reward = match t % 300 {
+                0 => 1.0,
+                150 => -1.0,
+                _ => 0.0,
+            };
+            if dense {
+                b.step_reference(&g, &sensors, reward, 0.97, 200, &mut r);
+            } else {
+                b.step(&g, &sensors, reward, 0.97, 200, &mut r);
+            }
+            spikes += b.spikes_last_tick as u64;
+        }
+        let secs = t0.elapsed().as_secs_f64();
+        let name = if dense { "every synapse" } else { "lazy (new)" };
+        println!(
+            "{name:13} {:8.1} ticks/s  {:7.3} ms/tick  {:9.0} synapse updates/tick  firing {:.1}% of neurons/tick",
+            ticks as f64 / secs,
+            1000.0 * secs / ticks as f64,
+            b.synapse_updates as f64 / ticks as f64,
+            100.0 * spikes as f64 / (ticks as f64 * b.len() as f64),
+        );
+        results.push(secs);
+    }
+    println!("speed-up: x{:.1}", results[0] / results[1]);
 }
