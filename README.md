@@ -259,6 +259,18 @@ only comes from outside. Light adaptation (on by default) shows each pixel
 relative to the band's mean, around the arena ground's grey, so a dark
 room and a bright one look alike.
 
+In the app, the **Camera** tab (macOS and Windows for now) lets a brain
+from your world watch your webcam: the selected agent, or the best eater.
+It shows the live frame with the brain's gaze on it, what its eye sees,
+which pixels its sensors fire on, camera and brain frames per second,
+spikes per frame, zoom and wheels, and two buttons, Good and Bad, that
+give it dopamine. The camera starts only when you press Start camera;
+nothing is recorded or saved. `EVOBRAIN_FAKE_CAMERA=1` replaces the
+webcam with a synthetic one (an object sliding on a grey wall, switching
+between the two level-20 patterns every 5 s), on any platform.
+
+![Camera tab](docs/camera-tab.png)
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes

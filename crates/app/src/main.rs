@@ -6,6 +6,9 @@
 //! so the frame time goes to simulating. The world is saved automatically
 //! and resumed on the next launch.
 
+mod webcam;
+
+use evobrain_core::camera::{Frame, Watcher, BAND};
 use evobrain_core::config::{level_info, MAX_LEVEL};
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
@@ -730,7 +733,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("body", VIOLET, |w| Some(w.body_sensor_share))],
             ),
         ],
-        Tab::Agent | Tab::Settings => Vec::new(),
+        Tab::Agent | Tab::Camera | Tab::Settings => Vec::new(),
     }
 }
 
@@ -942,16 +945,18 @@ enum Tab {
     Reproduction,
     Brain,
     Eyes,
+    Camera,
     Settings,
 }
 
-const TABS: [(Tab, &str); 7] = [
+const TABS: [(Tab, &str); 8] = [
     (Tab::Agent, "Agent"),
     (Tab::Overview, "Overview"),
     (Tab::Learning, "Learning"),
     (Tab::Reproduction, "Offspring"),
     (Tab::Brain, "Brains"),
     (Tab::Eyes, "Eyes"),
+    (Tab::Camera, "Camera"),
     (Tab::Settings, "Settings"),
 ];
 
@@ -976,6 +981,24 @@ struct App {
     next: Config,
     /// A held +/- button: (field, direction, time of the next repeat).
     hold: Option<(usize, f32, f64)>,
+    /// Camera tab: the webcam, a brain watching it, and what it saw.
+    cam: CamView,
+}
+
+/// The Camera tab's state (nothing is recorded or saved).
+#[derive(Default)]
+struct CamView {
+    webcam: Option<webcam::Webcam>,
+    watcher: Option<Watcher>,
+    /// Agent the watcher was copied from.
+    agent: Option<u64>,
+    frame: Option<webcam::CamFrame>,
+    texture: Option<Texture2D>,
+    /// Dopamine to give on the next frame (the Good / Bad buttons).
+    reward: f32,
+    /// Brain frames per second (smoothed), and when the last one was.
+    brain_fps: f32,
+    last_look: f64,
 }
 
 /// How the world is drawn: plain dots, or a richer look for demos.
@@ -1144,6 +1167,13 @@ impl App {
             show: ShowState::default(),
             next,
             hold: None,
+            // Previews: the fake camera starts by itself.
+            cam: CamView {
+                webcam: std::env::var("EVOBRAIN_FAKE_CAMERA")
+                    .is_ok_and(|v| v != "0")
+                    .then(webcam::Webcam::start),
+                ..CamView::default()
+            },
         }
     }
 
@@ -2780,6 +2810,220 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
 
 // ---------- main ----------
 
+/// Ticks of brain per camera frame.
+const CAM_TICKS: u32 = 4;
+
+/// Camera tab: a brain from the world watches the webcam through its
+/// camera eye (`evobrain_core::camera`): the frame with its gaze on it, its
+/// retina, which pixels its sensors fire on, and Good / Bad buttons that
+/// give it dopamine.
+fn draw_camera(app: &mut App, r: Rect, u: f32) {
+    let size = u * 0.72;
+    let small = u * 0.6;
+    let pad = u * 0.6;
+    let x0 = r.x + pad;
+    let w = r.w - 2.0 * pad;
+    let mut y = r.y + u * 1.0;
+
+    let Some(cam) = &app.cam.webcam else {
+        let lines = [
+            "A brain from this world watches your camera,",
+            "with the eye and body it evolved: turning pans its",
+            "gaze, driving zooms in. Nothing is recorded.",
+        ];
+        for l in lines {
+            txt_c(&fit(l, size, false, w), x0, y, size, TEXT, false);
+            y += u * 1.0;
+        }
+        y += u * 0.4;
+        let b = Rect::new(x0, y, (u * 9.0).min(w), u * 1.8);
+        if button(b, "Start camera", size, false) {
+            app.cam.webcam = Some(webcam::Webcam::start());
+        }
+        return;
+    };
+    let state = cam.state();
+    let cam_fps = cam.fps();
+    let newer = cam.latest_after(app.cam.frame.as_ref().map_or(0, |f| f.seq));
+
+    // Header: state and Stop.
+    let stop = Rect::new(x0 + w - u * 5.0, r.y + u * 0.3, u * 5.0, u * 1.5);
+    let status = match &state {
+        webcam::CamState::Starting => "Starting the camera…".to_string(),
+        webcam::CamState::Running => format!("Camera {cam_fps:.0} frames/s"),
+        webcam::CamState::Failed(e) => format!("Camera: {e}"),
+        webcam::CamState::Unsupported => "The camera works on macOS and Windows for now".into(),
+    };
+    txt_c(
+        &fit(&status, small, false, w - u * 5.5),
+        x0,
+        r.y + u * 1.05,
+        small,
+        DIM,
+        false,
+    );
+    if button(stop, "Stop", small, false) {
+        app.cam = CamView::default();
+        return;
+    }
+    y = r.y + u * 2.3;
+
+    // The watching brain: the selected agent, else the best eater.
+    let want = app.selected_agent().map(|a| a.id).or_else(|| {
+        app.world
+            .agents
+            .iter()
+            .max_by_key(|a| (a.ate_good as i64 - a.ate_bad as i64, a.id))
+            .map(|a| a.id)
+    });
+    if app.cam.watcher.is_none() || (app.selected.is_some() && want != app.cam.agent) {
+        if let Some(a) = want.and_then(|id| app.world.agents.iter().find(|a| a.id == id)) {
+            app.cam.watcher = Some(Watcher::new(a, &app.world.cfg));
+            app.cam.agent = Some(a.id);
+        }
+    }
+
+    // A new frame: show it and let the brain look at it.
+    if let Some(f) = newer {
+        let tex_ok = app
+            .cam
+            .texture
+            .as_ref()
+            .is_some_and(|t| t.width() as usize == f.width && t.height() as usize == f.height);
+        if tex_ok {
+            app.cam.texture.as_ref().unwrap().update_from_bytes(
+                f.width as u32,
+                f.height as u32,
+                &f.rgba,
+            );
+        } else {
+            let t = Texture2D::from_rgba8(f.width as u16, f.height as u16, &f.rgba);
+            t.set_filter(FilterMode::Linear);
+            app.cam.texture = Some(t);
+        }
+        if let Some(wt) = app.cam.watcher.as_mut() {
+            let frame = Frame {
+                width: f.width,
+                height: f.height,
+                luma: &f.luma,
+            };
+            wt.look(&frame, CAM_TICKS, app.cam.reward);
+            app.cam.reward = 0.0;
+            let now = get_time();
+            let dt = (now - app.cam.last_look).max(1e-3) as f32;
+            app.cam.brain_fps = if app.cam.brain_fps == 0.0 {
+                1.0 / dt
+            } else {
+                app.cam.brain_fps * 0.9 + 0.1 / dt
+            };
+            app.cam.last_look = now;
+        }
+        app.cam.frame = Some(f);
+    }
+
+    let Some(wt) = app.cam.watcher.as_ref() else {
+        txt_c("No agent to watch with.", x0, y + u, size, DIM, false);
+        return;
+    };
+    let agent_line = format!(
+        "Agent #{} · {} neurons · tap one in the world to switch",
+        app.cam.agent.unwrap_or(0),
+        wt.brain.len()
+    );
+    txt_c(
+        &fit(&agent_line, small, false, w),
+        x0,
+        y,
+        small,
+        TEXT,
+        false,
+    );
+    y += u * 0.9;
+
+    // The frame, with the gaze: the band the eye reads.
+    if let (Some(t), Some(f)) = (&app.cam.texture, &app.cam.frame) {
+        let aspect = f.height as f32 / f.width as f32;
+        let dw = w.min((r.h * 0.5) / aspect);
+        let dh = dw * aspect;
+        draw_texture_ex(
+            t,
+            x0,
+            y,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(dw, dh)),
+                ..Default::default()
+            },
+        );
+        let g = wt.gaze;
+        let gx = x0 + (g.x - g.width / 2.0) * dw;
+        let gw = g.width * dw;
+        let band = (BAND * g.width * dw).max(2.0);
+        draw_rectangle_lines(gx, y + (dh - band) / 2.0, gw, band, 2.0, ACCENT);
+        draw_rectangle_lines(gx, y, gw, dh, 1.0, alpha(ACCENT, 0.4));
+        y += dh + u * 0.6;
+    } else {
+        txt_c(
+            "Waiting for the first frame…",
+            x0,
+            y + u * 0.5,
+            size,
+            DIM,
+            false,
+        );
+        y += u * 1.6;
+    }
+
+    // Retina, and sensor spikes per pixel.
+    let retina = wt.retina();
+    let px = retina.len().max(1);
+    let cw = w / px as f32;
+    txt_c("What the eye sees", x0, y, small, DIM, false);
+    y += u * 0.5;
+    for (i, v) in retina.iter().enumerate() {
+        draw_rectangle(
+            x0 + i as f32 * cw,
+            y,
+            cw - 1.0,
+            u * 0.9,
+            Color::new(*v, *v, *v, 1.0),
+        );
+    }
+    y += u * 1.4;
+    txt_c("Sensor spikes per pixel", x0, y, small, DIM, false);
+    y += u * 0.5;
+    let max = wt.pixel_spikes.iter().copied().max().unwrap_or(0).max(1) as f32;
+    let hh = u * 1.2;
+    for (i, c) in wt.pixel_spikes.iter().enumerate() {
+        let h = hh * (*c as f32 / max);
+        draw_rectangle(x0 + i as f32 * cw, y + hh - h, cw - 1.0, h, GREEN);
+    }
+    y += hh + u * 0.7;
+
+    // Stats.
+    let line = format!(
+        "brain {:.0} frames/s · {:.0} spikes per frame · zoom {:.0}% · wheels {:.2} / {:.2}",
+        app.cam.brain_fps,
+        wt.spikes as f32 / wt.frames.max(1) as f32,
+        100.0 / wt.gaze.width,
+        wt.motors[0],
+        wt.motors[1],
+    );
+    txt_c(&fit(&line, small, false, w), x0, y, small, TEXT, false);
+    y += u * 1.0;
+
+    // Dopamine by hand.
+    let bw = ((w - pad) / 2.0).min(u * 8.0);
+    let good = Rect::new(x0, y, bw, u * 1.7);
+    let bad = Rect::new(x0 + bw + pad, y, bw, u * 1.7);
+    if button(good, "Good (+ dopamine)", small, false) {
+        app.cam.reward += 1.0;
+    }
+    if button(bad, "Bad (− dopamine)", small, false) {
+        app.cam.reward -= 1.0;
+    }
+}
+
 #[macroquad::main(window_conf)]
 async fn main() {
     load_fonts();
@@ -2971,6 +3215,7 @@ async fn main() {
         match app.tab {
             Tab::Agent => draw_agent(&mut app, content, u),
             Tab::Settings => draw_settings(&mut app, content, u),
+            Tab::Camera => draw_camera(&mut app, content, u),
             _ => draw_graphs(&mut app, content, u),
         }
 

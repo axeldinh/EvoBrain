@@ -369,6 +369,13 @@ fps, spikes per frame, sensor spikes per pixel, CSV, strip image). About
 brain tracks a food-pattern object on synthetic frames (gaze 0.07 from it,
 zoom 0.65) and keeps away from a poison-pattern one (0.20, zoom 0.80).
 
+**M4, part 2 (Dec 2026).** App Camera tab: webcam via `nokhwa` on macOS
+and Windows (background thread, latest frame only, shrunk to 320 px),
+the selected or best agent watching through its camera eye, gaze
+overlay, retina, sensor spikes per pixel, camera and brain fps, Good /
+Bad dopamine buttons. `EVOBRAIN_FAKE_CAMERA=1` for a synthetic camera on
+any platform. Android camera: later (JNI).
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 
