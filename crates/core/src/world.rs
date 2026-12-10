@@ -86,6 +86,16 @@ pub struct Agent {
     pub last_sensors: Vec<f32>,
 }
 
+/// Radians per tick a child turns while it looks around.
+pub const CHILDHOOD_SPIN: f32 = 0.03;
+
+impl Agent {
+    /// Still a child (see `Genome::childhood`): stays put, cannot eat or breed.
+    pub fn in_childhood(&self) -> bool {
+        (self.age as f32) < self.genome.childhood
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct World {
     pub cfg: Config,
@@ -360,8 +370,14 @@ impl World {
                 &mut a.rng,
             );
             let (l, r) = (m[0], m[1]);
-            a.speed = cfg.max_speed * 0.5 * (l + r);
-            a.heading = (a.heading + cfg.turn_rate * (r - l)).rem_euclid(TAU);
+            if a.in_childhood() {
+                // Childhood: stay put and look around.
+                a.speed = 0.0;
+                a.heading = (a.heading + CHILDHOOD_SPIN).rem_euclid(TAU);
+            } else {
+                a.speed = cfg.max_speed * 0.5 * (l + r);
+                a.heading = (a.heading + cfg.turn_rate * (r - l)).rem_euclid(TAU);
+            }
             a.x = (a.x + a.heading.cos() * a.speed).rem_euclid(cfg.width);
             a.y = (a.y + a.heading.sin() * a.speed).rem_euclid(cfg.height);
             let n = a.brain.len() as f32;
@@ -395,6 +411,9 @@ impl World {
         let mut eaten = vec![false; self.food.len()];
         let r2 = cfg.eat_radius * cfg.eat_radius;
         for a in self.agents.iter_mut() {
+            if a.in_childhood() {
+                continue;
+            }
             let mut hit: Option<u32> = None;
             grid.around(a.x, a.y, cfg.eat_radius, |i| {
                 if hit.is_some() || eaten[i as usize] {
@@ -480,7 +499,7 @@ impl World {
                 .genome
                 .repro_energy
                 .clamp(cfg.min_repro_energy, cfg.max_energy);
-            if a.energy >= threshold && pop < cfg.max_population {
+            if a.energy >= threshold && pop < cfg.max_population && !a.in_childhood() {
                 let share = a.genome.child_share.clamp(0.1, 0.9);
                 let child_energy = a.energy * share;
                 a.energy -= child_energy;
@@ -797,6 +816,30 @@ mod tests {
         // Nothing in sight: the ground's grey.
         let s = look(&cfg, vec![item(300.0, 300.0, 0)], vec![]);
         assert!(s[N_BODY..].iter().all(|v| (v - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn children_stay_put_and_do_not_eat() {
+        let mut w = World::new(Config::at_level(1), 4);
+        for a in w.agents.iter_mut() {
+            a.genome.childhood = 200.0;
+            a.age = 0;
+        }
+        let start: std::collections::HashMap<u64, (f32, f32)> =
+            w.agents.iter().map(|a| (a.id, (a.x, a.y))).collect();
+        for _ in 0..100 {
+            w.step();
+        }
+        let mut kids = 0;
+        for a in &w.agents {
+            if let Some(&(x, y)) = start.get(&a.id) {
+                kids += 1;
+                assert_eq!(a.speed, 0.0);
+                assert!((a.x - x).abs() < 1e-3 && (a.y - y).abs() < 1e-3, "a child moved");
+            }
+        }
+        assert!(kids > 0);
+        assert_eq!(w.stats.window.ate_good + w.stats.window.ate_bad, 0);
     }
 
     #[test]

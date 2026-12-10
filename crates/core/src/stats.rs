@@ -216,6 +216,37 @@ pub struct Window {
     /// Share of hidden types that are tiled (laid out in eye order).
     #[serde(default)]
     pub tiled_share: f32,
+
+    // --- Learning without dopamine, homeostasis, childhood ---
+    #[serde(default)]
+    pub mean_hebb_mix: f32,
+    /// Share of the learning drive that came from spike timing alone, not
+    /// dopamine (life totals; 0 = only reward teaches).
+    #[serde(default)]
+    pub unsupervised_share: f32,
+    #[serde(default)]
+    pub mean_homeo_plus: f32,
+    /// Share of agents with weight normalisation on.
+    #[serde(default)]
+    pub norm_share: f32,
+    /// Childhood length gene (ticks), and share of agents that are children.
+    #[serde(default)]
+    pub mean_childhood: f32,
+    #[serde(default)]
+    pub childhood_share: f32,
+
+    // --- Receptive fields (what hidden neurons see) ---
+    /// Share of hidden neurons fed by 2+ retina sensors.
+    #[serde(default)]
+    pub rf_share: f32,
+    /// Mean width of those receptive fields (weighted spread of eye
+    /// positions, eye = 1): small = local feature detectors.
+    #[serde(default)]
+    pub rf_width: Option<f32>,
+    /// Share of those with both excitatory and inhibitory retina inputs
+    /// (light-minus-dark detectors, like centre-surround).
+    #[serde(default)]
+    pub rf_opponent_share: Option<f32>,
 }
 
 fn share(num: u64, den: u64) -> Option<f32> {
@@ -227,11 +258,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{}",
             self.tick,
             self.population,
             self.good_colour,
@@ -288,6 +319,15 @@ impl Window {
             self.sheet_sensor_share,
             self.mean_sheet_columns,
             self.tiled_share,
+            self.mean_hebb_mix,
+            self.unsupervised_share,
+            self.mean_homeo_plus,
+            self.norm_share,
+            self.mean_childhood,
+            self.childhood_share,
+            self.rf_share,
+            csv_opt(self.rf_width),
+            csv_opt(self.rf_opponent_share),
         )
     }
 }
@@ -397,6 +437,49 @@ impl Stats {
                         tiled += t.tiled as usize;
                     }
                     _ => {}
+                }
+            }
+        }
+
+        // Receptive fields: which stretch of the eye feeds each hidden neuron.
+        let (mut hidden_n, mut rf_n, mut rf_opp) = (0usize, 0usize, 0usize);
+        let mut rf_width_sum = 0.0f32;
+        for a in agents {
+            let b = &a.brain;
+            let n = b.len();
+            // Per post neuron: count, Σw, Σw·u, Σw·u², saw exc, saw inh.
+            let mut acc = vec![(0u32, 0.0f32, 0.0f32, 0.0f32, false, false); n];
+            for &(neuron, input) in &b.sensor_neurons {
+                let Some((p, _)) = input_pixel(input as usize) else {
+                    continue;
+                };
+                let u = (p as f32 + 0.5) / cfg.retina_pixels.max(1) as f32;
+                let exc = a.genome.types[b.ntype[neuron as usize] as usize].excitatory;
+                for syn in &b.out[neuron as usize] {
+                    let e = &mut acc[syn.post as usize];
+                    e.0 += 1;
+                    e.1 += syn.w;
+                    e.2 += syn.w * u;
+                    e.3 += syn.w * u * u;
+                    if exc {
+                        e.4 = true;
+                    } else {
+                        e.5 = true;
+                    }
+                }
+            }
+            for (i, e) in acc.iter().enumerate() {
+                if a.genome.types[b.ntype[i] as usize].role != Role::Hidden {
+                    continue;
+                }
+                hidden_n += 1;
+                if e.0 >= 2 && e.1 > 1e-6 {
+                    rf_n += 1;
+                    let m = e.2 / e.1;
+                    rf_width_sum += (e.3 / e.1 - m * m).max(0.0).sqrt();
+                    if e.4 && e.5 {
+                        rf_opp += 1;
+                    }
                 }
             }
         }
@@ -530,6 +613,22 @@ impl Stats {
                 0.0
             },
             tiled_share: share(tiled as u64, hidden_t as u64).unwrap_or(0.0),
+            mean_hebb_mix: mean(&|a| a.genome.hebb_mix),
+            unsupervised_share: mean(&|a| {
+                let t = a.brain.hebb_drive + a.brain.dop_drive;
+                if t > 0.0 {
+                    a.brain.hebb_drive / t
+                } else {
+                    0.0
+                }
+            }),
+            mean_homeo_plus: mean(&|a| a.genome.homeo_plus),
+            norm_share: mean(&|a| (a.genome.in_norm > 0.0) as u8 as f32),
+            mean_childhood: mean(&|a| a.genome.childhood),
+            childhood_share: mean(&|a| a.in_childhood() as u8 as f32),
+            rf_share: share(rf_n as u64, hidden_n as u64).unwrap_or(0.0),
+            rf_width: (rf_n > 0).then(|| rf_width_sum / rf_n as f32),
+            rf_opponent_share: share(rf_opp as u64, rf_n as u64),
             synapse_updates_per_tick: upd_per_tick / n,
             synapse_update_share: if syn_total > 0.0 {
                 upd_per_tick / syn_total
