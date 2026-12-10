@@ -321,6 +321,15 @@ between the two level-20 patterns every 5 s), on any platform.
   brains of 250 neurons took 80% of the energy and the population fell
   to 40–60, too few to ride out bad luck; with twice the food, 110–140.
 
+- **Photos** (lineage B from level 20, food twice as fast): with poison
+  at 60, it holds a quarter of a photo blended in (level 21: ×3.2–×3.5,
+  150–180 agents) but dies at once at half (22). With poison at 45 (now
+  the photo levels' setting) it holds half (×2.8–×3.5) and 60% (×2.8–×2.9,
+  in 10% steps), then dies within 100k ticks at 70%. While the old
+  pattern still works there is no pressure to use the photo, and once it
+  fades too far the brains fail before they can adapt: a curriculum trap.
+  Real photos alone (24–26) are not reached yet.
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes

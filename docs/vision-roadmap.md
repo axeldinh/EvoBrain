@@ -386,6 +386,17 @@ needed at level 20 but adopted. Population size matters: with the usual
 food the 5-row run died out (250-neuron brains, 80% of the energy, 40–60
 agents); with twice the food, 110–140 agents.
 
+**M8, first attempt (Dec 2026).** `photo` module, built-in CC0 photos
+(cat, cup, cup with the cat's greys, brick panorama), custom photos from
+the CLI, `photo_mix` to blend a photo into level 20's pattern, levels
+21–26. Lineage B carries level 20's skill up to 60% photo (×2.8–×2.9)
+and dies at 70%, even with poison 45 and twice the food: while the
+pattern works nothing selects for the photo, and when it fades the brains
+fail at once. Next ideas: make the photo useful *before* the pattern
+fades (e.g. the pattern unreliable on a share of items), soften poison
+further around the cliff, or evolve on photos from scratch with
+Hebbian learning and childhood.
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 
