@@ -183,6 +183,15 @@ colours swapping every 2500 ticks).
   straight to the wheels, without a hidden feature layer. Brightness to
   shape is one step too big; hence levels 9–15, a ladder of smaller steps.
 
+- **Shape ladder** (two lineages from level 8, 400k ticks per level):
+  levels 9–10 go well (×4–×10), 11 still works on the average grey
+  (×2.3–×3.7), then selectivity fades as that cue goes: ×1.4–×2.2 at 12,
+  ×1.4–×1.8 at 13 (same average grey), chance (×0.8–×2.0) at 14–15. The
+  brains stay tiny (7–21 neurons, 2–6 pixels): they never build a pattern
+  detector, and fall back on one-pixel cues while those last. Open
+  question: too little time per step, too little pressure, or too small an
+  eye.
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes

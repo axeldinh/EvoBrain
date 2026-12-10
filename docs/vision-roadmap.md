@@ -322,6 +322,16 @@ features only pay once a level needs them, and level 9 is too big a step
 from level 8 for evolution to find them. Next: a finer shape ladder (part
 of M5) before or alongside M4.
 
+**Shape ladder (Dec 2026).** Levels 9–15 (README): from a darker spotted
+kind to the same average grey, big items to small. Two lineages, 400k
+ticks per level: ×6–×10 (9), ×4–×6.5 (10), ×2.3–×3.7 (11, average grey
+still differs), ×1.4–×2.2 (12), ×1.4–×1.8 (13, same average), chance at
+14–15. Brains stay at 7–21 neurons and 2–6 pixels: no hidden pattern
+detector appears; they use one-pixel cues while those last (at 13 the
+spotted kind's bright rim is still a one-pixel cue). Candidates: much
+longer runs per step, stronger pressure (worse poison, cheaper neurons),
+a wider eye with bigger items, more time to look (slower bodies).
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 
