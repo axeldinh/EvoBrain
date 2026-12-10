@@ -112,12 +112,17 @@ world behaves; they never tell an agent what to do.
 | 9 Big spots | big items; the darker kind also has a big dark spot | brightness still works; the spot is seen from far |
 | 10 Spots | the spotted kind is only a little darker | brightness barely works |
 | 11 Same rim, big spot | same grey around the spot: darker only on average | the average grey of an item (one pixel covers it) |
-| 12 Brighter rim | the spotted kind's rim brightens: barely darker on average | the average barely works |
-| 13 Same average | same average grey: only the pattern tells | several pixels: bright sides, dark middle |
-| 14 Same average, smaller | smaller items: the spot is seen from closer | the same, from closer |
-| 15 Same average, small | small items: the spot is seen up close only | the same, up close |
+| 12 Brighter rim | the spotted kind's rim brightens: a little darker on average | the average still works, barely |
+| 13 Bright rim | brighter still: barely darker on average | the average hardly works |
+| 14 Same average | same average grey: only the pattern tells | several pixels: bright sides, dark middle |
+| 15 Same average, smaller | smaller items: the spot is seen from closer | the same, from closer |
+| 16 Same average, small | small items: the spot is seen up close only | the same, up close |
 
-Levels 7–15 start the path towards camera images
+On levels 9–16 food stays still (time to look before eating), poison costs
+60 energy instead of 25, and neurons, synapses and spikes cost a quarter
+of the usual: looking carefully has to pay.
+
+Levels 7–16 start the path towards camera images
 ([docs/vision-roadmap.md](docs/vision-roadmap.md)). The eyes see in
 greyscale: every pixel shows its brightness on all three channels, so
 existing sensors keep working whichever channel they read. Far items fade
@@ -140,7 +145,7 @@ All in `Config` (`evobrain config` prints an editable file):
 | Neuron/synapse/spike costs | Small, efficient brains unless intelligence pays |
 | Food regrowth | Competition, carrying capacity |
 
-Presets: `level1` … `level15`, `forage` (= level 1) and `learn` (level 1
+Presets: `level1` … `level16`, `forage` (= level 1) and `learn` (level 1
 colours swapping every 2500 ticks).
 
 ## What happens (first runs, retina)
@@ -160,7 +165,7 @@ colours swapping every 2500 ticks).
 - **Grey levels** (greyscale eyes, 600k ticks per step): level 7 from
   scratch found a lineage in 2 of 3 seeds (selectivity ×3.1–×5.8); a
   level-1 lineage moved to level 7 kept going (×4.3–×7.6), then level 8
-  (×3.0–×5.2). The dark-core level (then level 9, since replaced by 13–15) stays at
+  (×3.0–×5.2). The dark-core level (then level 9, since replaced by 14–16) stays at
   ×1.3–×2.0, like the colour patterns of level 4: telling shapes apart is
   the next problem (see the roadmap).
 
@@ -181,7 +186,7 @@ colours swapping every 2500 ticks).
   not clearly favour it yet. The dark-core level (then 9) does not move: ×1.2–×2.1 with
   12 pixels, ×1.3–×2.2 with 48, and most of those brains wire sensors
   straight to the wheels, without a hidden feature layer. Brightness to
-  shape is one step too big; hence levels 9–15, a ladder of smaller steps.
+  shape is one step too big; hence levels 9–16, a ladder of smaller steps.
 
 - **Shape ladder** (two lineages from level 8, 400k ticks per level):
   levels 9–10 go well (×4–×10), 11 still works on the average grey
@@ -191,6 +196,20 @@ colours swapping every 2500 ticks).
   detector, and fall back on one-pixel cues while those last. Open
   question: too little time per step, too little pressure, or too small an
   eye.
+
+- **Shape levels with more pressure** (still food, poison 60, brains at a
+  quarter price; 800k ticks per level, from the two level-11 lineages):
+  level 12 rises to ×1.5–×2.7 (from ×1.4–×2.2), agents slow down before
+  eating (speed at meals 0.94 → 0.58) and brains grow (25–41 neurons). A
+  first version jumped from 12 straight to the same average grey: both
+  lineages died at once, because with a harsh poison a wrong guess is
+  deadly. With level 13 added in between, lineage B gets through 13
+  (×1.6–×2.8) and 14, the same average grey (×1.7–×2.5), with brains of
+  56–132 neurons reading ~10 pixels; lineage A dies at 13. B's brains grow
+  sideways, not deep: 8–12 sensor sheets (a third inhibitory) wired almost
+  straight to the wheels, hardly any hidden neurons fed by the eye. That
+  wiring could compute "bright sides minus dark middle", or just react to
+  the spotted kind's brighter rim (a one-pixel cue): not settled yet.
 
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the

@@ -332,6 +332,17 @@ spotted kind's bright rim is still a one-pixel cue). Candidates: much
 longer runs per step, stronger pressure (worse poison, cheaper neurons),
 a wider eye with bigger items, more time to look (slower bodies).
 
+**More pressure on the shape levels (Dec 2026).** Still food, poison 60,
+brains at a quarter price on levels 9–16, plus an extra step (13). Level
+12: ×1.5–×2.7, slower approach (speed at meals 0.94 → 0.58), bigger
+brains. One lineage of two reaches the same average grey (14) at
+×1.7–×2.5 with 56–132 neurons, mostly sensor sheets wired straight to the
+wheels; the other dies at 13. A harsh poison makes every too-big step
+deadly. Open: is it a pattern (sides minus middle) or the bright rim?
+A probe level where the spotted kind's rim is no brighter than the plain
+kind (the spot then makes it darker on average, so the brightness cue
+points the other way) would tell.
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

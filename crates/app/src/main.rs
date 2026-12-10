@@ -627,7 +627,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
         Tab::Eyes => vec![
             chart(
                 "Environment level",
-                "1–6 colours… · 7 grey · 8 grey shades · 9–15 spots: from darker to same average grey, big to small",
+                "1–6 colours… · 7 grey · 8 grey shades · 9–16 spots: from darker to same average grey, big to small",
                 Count,
                 vec![s("level", AMBER, |w| {
                     (w.level > 0).then_some(w.level as f32)

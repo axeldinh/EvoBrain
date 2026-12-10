@@ -154,7 +154,7 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 15;
+pub const MAX_LEVEL: u8 = 16;
 
 /// First level of the greyscale path (towards camera images).
 pub const FIRST_GREY_LEVEL: u8 = 7;
@@ -184,13 +184,14 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
         ),
         12 => (
             "Brighter rim",
-            "The spotted kind's rim brightens: on average barely darker",
+            "The spotted kind's rim brightens: on average a little darker",
         ),
-        13 => (
+        13 => ("Bright rim", "Brighter still: on average barely darker"),
+        14 => (
             "Same average",
             "Same average grey: only the spot's shape tells",
         ),
-        14 => (
+        15 => (
             "Same average, smaller",
             "Smaller items: the spot is seen from closer",
         ),
@@ -281,13 +282,13 @@ impl Config {
                 self.colour_b = [0.3, 0.3, 0.3];
                 self.colour_jitter = 0.08;
             }
-            // A ladder from brightness to shape (9–15). The plain kind is
+            // A ladder from brightness to shape (9–16). The plain kind is
             // light grey; the spotted kind has a dark spot in the middle. It
             // starts darker all over (9–10), then only its spot is darker, so
             // it is still darker on average (11); then its rim brightens until
-            // both kinds have the same average grey (12–13): from there only
+            // both kinds have the same average grey (12–14): from there only
             // the pattern, bright–dark–bright, tells them apart, first on
-            // big items, then on smaller ones (14–15).
+            // big items, then on smaller ones (15–16).
             _ => {
                 const PLAIN: f32 = 0.65;
                 let (width, dark) = (0.4, 0.2);
@@ -299,8 +300,9 @@ impl Config {
                     10 => (0.55, 6.0, 0.5, 0.1),
                     11 => (PLAIN, 6.0, width, dark),
                     12 => ((PLAIN + same_average) / 2.0, 6.0, width, dark),
-                    13 => (same_average, 6.0, width, dark),
-                    14 => (same_average, 4.5, width, dark),
+                    13 => ((PLAIN + 3.0 * same_average) / 4.0, 6.0, width, dark),
+                    14 => (same_average, 6.0, width, dark),
+                    15 => (same_average, 4.5, width, dark),
                     _ => (same_average, 3.0, width, dark),
                 };
                 // Make looking pay: still food (time to look before eating),
