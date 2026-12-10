@@ -690,7 +690,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("body", VIOLET, |w| Some(w.body_sensor_share))],
             ),
         ],
-        Tab::Agent => Vec::new(),
+        Tab::Agent | Tab::Settings => Vec::new(),
     }
 }
 
@@ -902,15 +902,17 @@ enum Tab {
     Reproduction,
     Brain,
     Eyes,
+    Settings,
 }
 
-const TABS: [(Tab, &str); 6] = [
+const TABS: [(Tab, &str); 7] = [
     (Tab::Agent, "Agent"),
     (Tab::Overview, "Overview"),
     (Tab::Learning, "Learning"),
     (Tab::Reproduction, "Offspring"),
     (Tab::Brain, "Brains"),
     (Tab::Eyes, "Eyes"),
+    (Tab::Settings, "Settings"),
 ];
 
 struct App {
@@ -929,6 +931,11 @@ struct App {
     drag_y: Option<f32>,
     style: Style,
     show: ShowState,
+    /// Settings for the next "New world" (live settings are also applied
+    /// to the running world). Kept in settings.json.
+    next: Config,
+    /// A held +/- button: (field, direction, time of the next repeat).
+    hold: Option<(usize, f32, f64)>,
 }
 
 /// How the world is drawn: plain dots, or a richer look for demos.
@@ -1006,8 +1013,16 @@ fn save_dir() -> Option<PathBuf> {
 }
 
 fn new_world(level: u8) -> World {
+    new_world_with(Config::at_level(level))
+}
+
+fn new_world_with(cfg: Config) -> World {
     let seed = (macroquad::miniquad::date::now() * 1000.0) as u64;
-    World::new(Config::at_level(level), seed)
+    World::new(cfg, seed)
+}
+
+fn settings_path() -> Option<PathBuf> {
+    save_dir().map(|d| d.join("settings.json"))
 }
 
 impl App {
@@ -1043,6 +1058,12 @@ impl App {
                 "New world: tap an agent to see its brain".to_owned(),
             ),
         };
+        // Settings for the next new world: saved ones, else the current world's.
+        let mut next = settings_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| Config::from_json(&s).ok())
+            .unwrap_or_else(|| world.cfg.clone());
+        next.apply_level(world.cfg.level);
         // EVOBRAIN_TAB / EVOBRAIN_WORLD=off: start on a given page (handy for previews).
         let tab = std::env::var("EVOBRAIN_TAB")
             .ok()
@@ -1081,6 +1102,14 @@ impl App {
                 _ => Style::Simple,
             },
             show: ShowState::default(),
+            next,
+            hold: None,
+        }
+    }
+
+    fn save_settings(&self) {
+        if let Some(p) = settings_path() {
+            let _ = std::fs::write(p, self.next.to_json_pretty());
         }
     }
 
@@ -2194,6 +2223,521 @@ fn draw_graphs(app: &mut App, r: Rect, u: f32) {
     }
 }
 
+// ---------- settings ----------
+
+/// One number the player can change from the Settings tab.
+struct Field {
+    name: &'static str,
+    hint: &'static str,
+    /// Size of one +/- step.
+    step: f32,
+    min: f32,
+    max: f32,
+    /// Applied to the running world at once (else: on the next new world).
+    live: bool,
+    /// Whole numbers (else shown with decimals).
+    whole: bool,
+    get: fn(&Config) -> f32,
+    set: fn(&mut Config, f32),
+}
+
+/// Settings grouped under a heading.
+fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
+    vec![
+        (
+            "Food",
+            vec![
+                Field {
+                    name: "Food regrowth",
+                    hint: "New items per tick: how many agents the world can feed",
+                    step: 0.1,
+                    min: 0.1,
+                    max: 20.0,
+                    live: true,
+                    whole: false,
+                    get: |c| c.food_regrowth,
+                    set: |c, v| c.food_regrowth = v,
+                },
+                Field {
+                    name: "Food items (max)",
+                    hint: "Most items on the ground at once, half of each kind",
+                    step: 50.0,
+                    min: 50.0,
+                    max: 10000.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.food_count as f32,
+                    set: |c, v| c.food_count = v as usize,
+                },
+                Field {
+                    name: "Food energy",
+                    hint: "Energy from eating the edible kind",
+                    step: 5.0,
+                    min: 5.0,
+                    max: 300.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.food_energy,
+                    set: |c, v| c.food_energy = v,
+                },
+                Field {
+                    name: "Poison energy",
+                    hint: "Energy change from eating the other kind",
+                    step: 5.0,
+                    min: -300.0,
+                    max: 0.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.poison_energy,
+                    set: |c, v| c.poison_energy = v,
+                },
+                Field {
+                    name: "Food drift",
+                    hint: "How fast food moves around",
+                    step: 0.05,
+                    min: 0.0,
+                    max: 2.0,
+                    live: true,
+                    whole: false,
+                    get: |c| c.food_speed,
+                    set: |c, v| c.food_speed = v,
+                },
+                Field {
+                    name: "Edible kind swaps every",
+                    hint: "Ticks between swaps, 0 = never (levels reset this)",
+                    step: 500.0,
+                    min: 0.0,
+                    max: 100000.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.flip_period as f32,
+                    set: |c, v| c.flip_period = v as u64,
+                },
+            ],
+        ),
+        (
+            "Population",
+            vec![
+                Field {
+                    name: "Max agents",
+                    hint: "Births stop above this (high values slow phones)",
+                    step: 50.0,
+                    min: 10.0,
+                    max: 5000.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.max_population as f32,
+                    set: |c, v| {
+                        c.max_population = v as usize;
+                        c.min_population = c.min_population.min(c.max_population);
+                        c.initial_population = c.initial_population.min(c.max_population);
+                    },
+                },
+                Field {
+                    name: "Min agents",
+                    hint: "Random newcomers are added below this",
+                    step: 5.0,
+                    min: 0.0,
+                    max: 1000.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.min_population as f32,
+                    set: |c, v| {
+                        c.min_population = v as usize;
+                        c.max_population = c.max_population.max(c.min_population);
+                    },
+                },
+                Field {
+                    name: "Starting agents",
+                    hint: "Agents in a new world",
+                    step: 10.0,
+                    min: 1.0,
+                    max: 5000.0,
+                    live: false,
+                    whole: true,
+                    get: |c| c.initial_population as f32,
+                    set: |c, v| {
+                        c.initial_population = v as usize;
+                        c.max_population = c.max_population.max(c.initial_population);
+                    },
+                },
+            ],
+        ),
+        (
+            "Bodies",
+            vec![
+                Field {
+                    name: "Max age",
+                    hint: "Ticks an agent can live",
+                    step: 500.0,
+                    min: 500.0,
+                    max: 200000.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.max_age as f32,
+                    set: |c, v| c.max_age = v as u32,
+                },
+                Field {
+                    name: "Max speed",
+                    hint: "Units per tick",
+                    step: 0.25,
+                    min: 0.25,
+                    max: 10.0,
+                    live: true,
+                    whole: false,
+                    get: |c| c.max_speed,
+                    set: |c, v| c.max_speed = v,
+                },
+                Field {
+                    name: "Eye range",
+                    hint: "How far agents see",
+                    step: 10.0,
+                    min: 10.0,
+                    max: 400.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.eye_range,
+                    set: |c, v| c.eye_range = v,
+                },
+                Field {
+                    name: "Max neurons per brain",
+                    hint: "Upper limit on brain size",
+                    step: 50.0,
+                    min: 50.0,
+                    max: 3000.0,
+                    live: false,
+                    whole: true,
+                    get: |c| c.max_neurons as f32,
+                    set: |c, v| c.max_neurons = v as usize,
+                },
+            ],
+        ),
+        (
+            "Costs per tick",
+            vec![
+                Field {
+                    name: "Living cost",
+                    hint: "Paid by every agent, every tick",
+                    step: 0.005,
+                    min: 0.0,
+                    max: 1.0,
+                    live: true,
+                    whole: false,
+                    get: |c| c.base_cost,
+                    set: |c, v| c.base_cost = v,
+                },
+                Field {
+                    name: "Cost per neuron",
+                    hint: "What a bigger brain costs",
+                    step: 0.0005,
+                    min: 0.0,
+                    max: 0.05,
+                    live: true,
+                    whole: false,
+                    get: |c| c.neuron_cost,
+                    set: |c, v| c.neuron_cost = v,
+                },
+                Field {
+                    name: "Cost of moving",
+                    hint: "Per unit of speed",
+                    step: 0.005,
+                    min: 0.0,
+                    max: 0.5,
+                    live: true,
+                    whole: false,
+                    get: |c| c.move_cost,
+                    set: |c, v| c.move_cost = v,
+                },
+            ],
+        ),
+        (
+            "World",
+            vec![
+                Field {
+                    name: "World width",
+                    hint: "Size of a new world (it wraps around)",
+                    step: 100.0,
+                    min: 200.0,
+                    max: 4000.0,
+                    live: false,
+                    whole: true,
+                    get: |c| c.width,
+                    set: |c, v| c.width = v,
+                },
+                Field {
+                    name: "World height",
+                    hint: "Size of a new world (it wraps around)",
+                    step: 100.0,
+                    min: 200.0,
+                    max: 4000.0,
+                    live: false,
+                    whole: true,
+                    get: |c| c.height,
+                    set: |c, v| c.height = v,
+                },
+            ],
+        ),
+    ]
+}
+
+fn fmt_field(f: &Field, v: f32) -> String {
+    if f.whole {
+        format!("{v:.0}")
+    } else if f.step < 0.001 {
+        format!("{v:.4}")
+    } else if f.step < 0.01 {
+        format!("{v:.3}")
+    } else {
+        format!("{v:.2}")
+    }
+}
+
+/// Change a field by `dir` steps, on the next world and, if live, on the running one.
+fn nudge(app: &mut App, f: &Field, dir: f32) {
+    let v = (f.get)(&app.next) + dir * f.step;
+    // Snap to the step grid so repeated taps do not drift (0.1 + 0.2 ...).
+    let v = ((v / f.step).round() * f.step).clamp(f.min, f.max);
+    (f.set)(&mut app.next, v);
+    if f.live {
+        (f.set)(&mut app.world.cfg, v);
+        // Keep the linked limits (min/max agents) in step too.
+        app.world.cfg.max_population = app.next.max_population;
+        app.world.cfg.min_population = app.next.min_population;
+    }
+    app.save_settings();
+}
+
+fn set_level(app: &mut App, level: u8) {
+    app.world.set_level(level);
+    app.next.apply_level(level);
+    app.save_settings();
+    let (name, desc) = level_info(level);
+    app.toast(&format!("Level {level} · {name}: {desc}"));
+}
+
+fn start_new_world(app: &mut App) {
+    app.world = new_world_with(app.next.clone());
+    app.history.clear();
+    app.selected = None;
+    app.show.clear();
+    app.toast("Started a new world");
+}
+
+/// A button that reacts on press and tells the caller the press is taken
+/// (so it does not also start a scroll).
+fn press_button(r: Rect, label: &str, size: f32, active: bool, taken: &mut bool) -> bool {
+    let hit = button(r, label, size, active);
+    if hit {
+        *taken = true;
+    }
+    hit
+}
+
+fn draw_settings(app: &mut App, r: Rect, u: f32) {
+    let groups = settings_fields();
+    let gap = u * 0.5;
+    let pad = u * 0.7;
+    let x0 = r.x + gap;
+    let w = r.w - gap * 2.0 - u * 0.4;
+    let mut taken = false;
+    let now = get_time();
+
+    // Hold +/- to repeat.
+    if !is_mouse_button_down(MouseButton::Left) {
+        app.hold = None;
+    }
+
+    let dpi = screen_dpi_scale();
+    let gl = unsafe { get_internal_gl() };
+    gl.quad_gl.scissor(Some((
+        (r.x * dpi) as i32,
+        (r.y * dpi) as i32,
+        (r.w * dpi) as i32,
+        (r.h * dpi) as i32,
+    )));
+
+    let mut y = r.y + gap - app.scroll;
+    let head = u * 0.8;
+    let name_s = u * 0.7;
+    let hint_s = u * 0.55;
+
+    // --- Level ---
+    txt_c("Level", x0, y + head * 0.6, head, TEXT, true);
+    y += head * 1.4;
+    let cur = app.world.cfg.level;
+    let (lname, ldesc) = level_info(cur);
+    txt_c(
+        &fit(&format!("{cur} · {lname}: {ldesc}"), hint_s, false, w),
+        x0,
+        y + hint_s * 0.5,
+        hint_s,
+        DIM,
+        false,
+    );
+    y += hint_s * 1.6;
+    let per_row = if w > u * 22.0 { MAX_LEVEL as usize } else { 5 };
+    let lb = (w - gap * (per_row as f32 - 1.0)) / per_row as f32;
+    let lh = u * 1.9;
+    for i in 0..MAX_LEVEL as usize {
+        let (cx, cy) = (i % per_row, i / per_row);
+        let br = Rect::new(
+            x0 + cx as f32 * (lb + gap),
+            y + cy as f32 * (lh + gap),
+            lb,
+            lh,
+        );
+        let n = i as u8 + 1;
+        if press_button(br, &n.to_string(), name_s, n == cur, &mut taken) && n != cur {
+            set_level(app, n);
+        }
+    }
+    let lrows = (MAX_LEVEL as usize).div_ceil(per_row);
+    y += lrows as f32 * (lh + gap);
+    txt_c(
+        &fit(
+            "Applied live: the agents stay and have to cope",
+            hint_s,
+            false,
+            w,
+        ),
+        x0,
+        y + hint_s * 0.5,
+        hint_s,
+        FAINT,
+        false,
+    );
+    y += hint_s * 2.2;
+
+    // --- Numbers ---
+    let row_h = u * 3.0;
+    let sb = u * 2.1;
+    let vw = u * 4.4;
+    let mut idx = 0usize;
+    for (title, fields) in &groups {
+        txt_c(title, x0, y + head * 0.6, head, TEXT, true);
+        y += head * 1.5;
+        for f in fields {
+            let card = Rect::new(x0, y, w, row_h);
+            if card.y + card.h >= r.y && card.y <= r.y + r.h {
+                rrect(card, u * 0.4, CARD);
+                let v = (f.get)(&app.next);
+                let plus = Rect::new(
+                    card.x + card.w - pad * 0.6 - sb,
+                    card.y + (row_h - sb) / 2.0,
+                    sb,
+                    sb,
+                );
+                let val = Rect::new(plus.x - vw, card.y, vw, row_h);
+                let minus = Rect::new(val.x - sb, plus.y, sb, sb);
+                let text_w_max = minus.x - card.x - pad * 1.5;
+                txt_c(
+                    &fit(f.name, name_s, true, text_w_max),
+                    card.x + pad,
+                    card.y + row_h * 0.36,
+                    name_s,
+                    TEXT,
+                    true,
+                );
+                // New-world-only values that differ from the running world.
+                let pending = !f.live && (f.get)(&app.world.cfg) != v;
+                let hint = if pending {
+                    "On the next new world"
+                } else {
+                    f.hint
+                };
+                txt_c(
+                    &fit(hint, hint_s, false, text_w_max),
+                    card.x + pad,
+                    card.y + row_h * 0.7,
+                    hint_s,
+                    if pending { AMBER } else { DIM },
+                    false,
+                );
+                let vs = fmt_field(f, v);
+                let vt = text_w(&vs, name_s, true);
+                txt_c(
+                    &vs,
+                    val.x + (val.w - vt) / 2.0,
+                    val.y + val.h / 2.0,
+                    name_s,
+                    if pending { AMBER } else { TEXT },
+                    true,
+                );
+                for (b, dir, label) in [(minus, -1.0, "−"), (plus, 1.0, "+")] {
+                    if press_button(b, label, name_s * 1.2, false, &mut taken) {
+                        nudge(app, f, dir);
+                        app.hold = Some((idx, dir, now + 0.45));
+                    } else if let Some((hi, hd, t)) = app.hold {
+                        if hi == idx && hd == dir && hovered(b) && now >= t {
+                            nudge(app, f, dir);
+                            app.hold = Some((idx, dir, now + 0.07));
+                        }
+                    }
+                }
+            }
+            y += row_h + gap * 0.6;
+            idx += 1;
+        }
+        y += gap;
+    }
+
+    // --- Actions ---
+    let bh = u * 2.1;
+    let half = (w - gap) / 2.0;
+    let b1 = Rect::new(x0, y, half, bh);
+    let b2 = Rect::new(x0 + half + gap, y, half, bh);
+    if press_button(b1, "New world with these", name_s * 0.9, true, &mut taken) {
+        start_new_world(app);
+    }
+    if press_button(b2, "Reset to defaults", name_s * 0.9, false, &mut taken) {
+        let level = app.world.cfg.level;
+        app.next = Config::at_level(level);
+        for (_, fields) in &groups {
+            for f in fields.iter().filter(|f| f.live) {
+                (f.set)(&mut app.world.cfg, (f.get)(&app.next));
+            }
+        }
+        app.world.cfg.max_population = app.next.max_population;
+        app.world.cfg.min_population = app.next.min_population;
+        app.save_settings();
+        app.toast("Settings back to defaults");
+    }
+    y += bh + gap * 2.0;
+
+    let gl = unsafe { get_internal_gl() };
+    gl.quad_gl.scissor(None);
+
+    // Scroll with the wheel or by dragging (not when a button took the press).
+    let content = y + app.scroll - r.y;
+    let max_scroll = (content - r.h).max(0.0);
+    if hovered(r) {
+        app.scroll -= mouse_wheel().1 * u * 0.5;
+        if is_mouse_button_pressed(MouseButton::Left) && !taken {
+            app.drag_y = Some(mouse_position().1);
+        }
+    }
+    if let Some(y0) = app.drag_y {
+        if is_mouse_button_down(MouseButton::Left) {
+            let my = mouse_position().1;
+            app.scroll -= my - y0;
+            app.drag_y = Some(my);
+        } else {
+            app.drag_y = None;
+        }
+    }
+    app.scroll = app.scroll.clamp(0.0, max_scroll);
+    if max_scroll > 0.0 {
+        let track = r.h - 2.0 * gap;
+        let th = track * r.h / content;
+        let ty = r.y + gap + (track - th) * app.scroll / max_scroll;
+        rrect(
+            Rect::new(r.x + r.w - u * 0.3, ty, u * 0.15, th),
+            u * 0.075,
+            alpha(TEXT, 0.25),
+        );
+    }
+}
+
 // ---------- main ----------
 
 #[macroquad::main(window_conf)]
@@ -2265,9 +2809,7 @@ async fn main() {
             // The environment, raised by hand and applied live: the agents
             // stay and have to cope. After the last level, back to 1.
             let next = level % MAX_LEVEL + 1;
-            app.world.set_level(next);
-            let (name, desc) = level_info(next);
-            app.toast(&format!("Level {next} · {name}: {desc}"));
+            set_level(&mut app, next);
         }
         if button(rects[3], labels[3], font, !app.show_world) {
             app.show_world = !app.show_world;
@@ -2285,11 +2827,7 @@ async fn main() {
             app.toast("Saved");
         }
         if button(rects[5], labels[5], font, false) {
-            app.world = new_world(level);
-            app.history.clear();
-            app.selected = None;
-            app.show.clear();
-            app.toast("Started a new world");
+            start_new_world(&mut app);
         }
 
         // --- Status line ---
@@ -2392,6 +2930,7 @@ async fn main() {
         );
         match app.tab {
             Tab::Agent => draw_agent(&mut app, content, u),
+            Tab::Settings => draw_settings(&mut app, content, u),
             _ => draw_graphs(&mut app, content, u),
         }
 

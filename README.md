@@ -197,6 +197,16 @@ scarce that it is eaten as soon as it grows.
 
 New properties of the simulation should come with their stats.
 
+## Settings (in the app)
+The **Settings** tab lets you pick any level (1–9) and change the main
+numbers with − / + (hold to repeat): food regrowth, food amount and energy,
+poison, how often the edible kind swaps, max / min / starting agents, max age,
+speed, eye range, brain size limit, costs, and the world's size.
+Most changes apply to the running world at once. Starting agents, the brain
+size limit and the world's size apply to the next new world (shown in amber
+until then). "New world" keeps your settings; "Reset to defaults" brings them
+back. Settings are kept in `settings.json` next to the saved world.
+
 ## Layout
 - `crates/core`: genome, development, spiking brain, plasticity, world,
   stats. Deterministic: same seed (or same save file) → same history.
