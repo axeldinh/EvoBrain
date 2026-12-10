@@ -10,3 +10,4 @@ path = "src/main.rs"
 
 [dependencies]
 evobrain-core = { path = "../core" }
+serde_json.workspace = true

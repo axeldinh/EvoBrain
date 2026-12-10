@@ -25,6 +25,7 @@ fn main() {
     match cmd {
         "run" => run(&args),
         "bench" => bench(&args),
+        "probe" => probe(&args),
         "config" => {
             let preset = arg(&args, "--preset").unwrap_or_else(|| "forage".into());
             let cfg =
@@ -37,7 +38,8 @@ fn main() {
                  evobrain run [--preset level1..level9|forage|learn] [--level N] [--seed N] [--ticks N] [--every N]\n\
                  \x20            [--csv log.csv] [--save world.json] [--load world.json] [--config cfg.json]\n\
                  evobrain config [--preset NAME]   print an editable config\n\
-                 evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense synapse updates"
+                 evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense synapse updates\n\
+                 evobrain probe --load FILE [--level N] [--set key=json]... [--ticks N]   test a frozen population in a changed world"
             );
         }
     }
@@ -231,4 +233,73 @@ fn bench(args: &[String]) {
         results.push(secs);
     }
     println!("speed-up: x{:.1}", results[0] / results[1]);
+}
+
+/// Test a saved population, frozen: no births (so no mutation) and no
+/// random newcomers, in a world changed by `--level` and `--set key=json`
+/// (any config field, e.g. `--set colour_a=[0.96,0.96,0.96]`). Measuring
+/// only: nothing is selected. Prints the meals and the selectivity.
+fn probe(args: &[String]) {
+    let path = arg(args, "--load").unwrap_or_else(|| die("probe needs --load FILE"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    let mut world = World::from_json(&text).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    if let Some(l) = arg(args, "--level") {
+        world.set_level(l.parse().unwrap_or_else(|_| die("bad level")));
+    }
+    let sets: Vec<&String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--set")
+        .map(|w| &w[1])
+        .collect();
+    if !sets.is_empty() {
+        let mut cfg = serde_json::to_value(&world.cfg).expect("config to json");
+        for s in sets {
+            let (k, v) = s
+                .split_once('=')
+                .unwrap_or_else(|| die("--set needs key=json"));
+            let v: serde_json::Value =
+                serde_json::from_str(v).unwrap_or_else(|_| die(&format!("--set {k}: bad json")));
+            match cfg.get_mut(k) {
+                Some(slot) => *slot = v,
+                None => die(&format!("--set: no config field {k}")),
+            }
+        }
+        world.cfg = serde_json::from_value(cfg).unwrap_or_else(|e| die(&format!("--set: {e}")));
+    }
+    let ticks: u64 = arg(args, "--ticks")
+        .map(|s| s.parse().unwrap_or_else(|_| die("bad ticks")))
+        .unwrap_or(5000);
+    world.cfg.max_population = 0;
+    world.cfg.min_population = 0;
+    let _ = world.snapshot(); // start counting from here
+    let start_pop = world.agents.len();
+    let (mut edible_lying, mut poison_lying) = (0u64, 0u64);
+    for _ in 0..ticks {
+        world.step();
+        let edible = world
+            .food
+            .iter()
+            .filter(|f| f.kind == world.good_kind)
+            .count() as u64;
+        edible_lying += edible;
+        poison_lying += world.food.len() as u64 - edible;
+    }
+    let c = &world.stats.window;
+    let (good, bad) = (c.ate_good, c.ate_bad);
+    let ratio = edible_lying as f64 / poison_lying.max(1) as f64;
+    let sel = if bad > 0 {
+        format!("{:.2}", good as f64 / bad as f64 / ratio)
+    } else {
+        "-".into()
+    };
+    println!(
+        "level {} · {} ticks · agents {} → {} · meals {} good / {} poison · selectivity {}",
+        world.cfg.level,
+        ticks,
+        start_pop,
+        world.agents.len(),
+        good,
+        bad,
+        sel
+    );
 }
