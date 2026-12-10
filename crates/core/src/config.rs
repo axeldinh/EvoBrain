@@ -307,6 +307,7 @@ impl Config {
         self.flip_period = d.flip_period;
         self.background = d.background;
         self.poison_energy = d.poison_energy;
+        self.food_regrowth = d.food_regrowth;
         self.food_speed = d.food_speed;
         self.neuron_cost = d.neuron_cost;
         self.synapse_cost = d.synapse_cost;
@@ -446,10 +447,16 @@ impl Config {
     /// the cup. They start as level 20's patterns with a quarter of the
     /// photo blended in (21), then half (22), three quarters (23), all photo
     /// (24); then the cup with exactly the cat's greys (25), then in front
-    /// of a brick-wall panorama (26). Big still items, harsh poison and
-    /// cheap brains, as on the other shape levels.
+    /// of a brick-wall panorama (26). Big still items and cheap brains, as
+    /// on the other shape levels; milder poison and more food (see below).
     fn apply_photo_level(&mut self, level: u8) {
         self.apply_inside_out_level(20);
+        // Gentler than levels 9–20: at chance, a lineage breaks even
+        // (poison 45 vs food 50) instead of starving, so it survives the
+        // steps long enough to adapt; and food grows twice as fast, for
+        // bigger, sturdier populations.
+        self.poison_energy = -45.0;
+        self.food_regrowth = 2.0 * Config::default().food_regrowth;
         self.photo_a = Some("cat".into());
         self.photo_b = Some(if level <= 24 { "cup" } else { "cup_cat_greys" }.into());
         self.photo_mix = match level {

@@ -130,7 +130,10 @@ world behaves; they never tell an agent what to do.
 
 On levels 9–26 food stays still (time to look before eating), poison costs
 60 energy instead of 25, and neurons, synapses and spikes cost a quarter
-of the usual: looking carefully has to pay.
+of the usual: looking carefully has to pay. On the photo levels (21–26)
+poison costs 45 and food grows twice as fast: at 60, any step that briefly
+confuses a lineage starves it (food gives 50), and bigger populations
+survive bad luck.
 
 Levels 7–26 start the path towards camera images
 ([docs/vision-roadmap.md](docs/vision-roadmap.md)). The eyes see in
