@@ -34,6 +34,7 @@ Anything beyond that is a bonus.
 | World | **One world: the arena.** No separate picture world. It grows towards photos and the camera. |
 | Body | **Wheels stay.** In a first-person view turning slides the image sideways; it never rotates it. |
 | Eye | **1D by default.** The number of eye rows is a setting (`retina_rows`, default 1). 2D is an option that can be switched on, or never used. |
+| Rendering | **Stays 1D ray casting**, to keep the cost down. One ray per column, as today; a 2D eye never casts extra rays. Its rows are filled from each column's hit (distance, item height), like old column-based 3D games. |
 
 The final camera stage needs a 2D eye to outline objects. Everything
 before it works with 1D, and the same genome works for both (§5.2), so
@@ -113,8 +114,8 @@ agents carry on through each change as they do through today's levels:
 1. **Greyscale levels.** A greyscale option for the eye (one channel
    instead of R, G, B). Brightness and shape tell food from poison.
 2. **Eye rows (optional).** `retina_rows` adds rows above and below the
-   horizon. Each column is still one ray (the cost of finding the hit
-   barely changes); each row checks whether it falls on the hit item, the
+   horizon. **Rendering stays 1D:** each column is still one ray, exactly
+   as today, and no ray is cast per row. Each row only checks whether it falls on the hit item, the
    floor or the sky, using the item's distance and height. Items become
    standing objects (cylinders, or flat cut-outs facing the viewer, like
    sprites in old 3D games). With `retina_rows = 1` the renderer is exactly
