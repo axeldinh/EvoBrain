@@ -11,7 +11,7 @@ use crate::stats::{Stats, Window};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Food {
     pub x: f32,
     pub y: f32,
@@ -56,11 +56,46 @@ pub fn is_banded(cfg: &Config, f: &Food) -> bool {
     cfg.banded_b && f.kind == 1
 }
 
+/// The colour of an item's middle (`core_width` of it), if it differs from
+/// its rim: kind B's dark spot, or kind A's own middle (`core_a`).
+pub fn core_colour(cfg: &Config, f: &Food) -> Option<[f32; 3]> {
+    if is_banded(cfg, f) {
+        Some(food_colour(cfg, f).map(|x| x * cfg.core_darkness))
+    } else if f.kind == 0 {
+        cfg.core_a
+    } else {
+        None
+    }
+}
+
+/// How much a single pixel still tells the two kinds apart: the largest
+/// gap between them in their brightest, darkest or average grey (from the
+/// config, without jitter; 0 = only the arrangement of greys differs).
+pub fn one_pixel_cue(cfg: &Config) -> f32 {
+    let lum = crate::world::luminance;
+    let kind = |rim: [f32; 3], core: Option<[f32; 3]>| {
+        let r = lum(rim);
+        let c = core.map(lum).unwrap_or(r);
+        let w = if core.is_some() { cfg.core_width } else { 0.0 };
+        (r.max(c), r.min(c), r * (1.0 - w) + c * w)
+    };
+    let a = kind(cfg.colour_a, cfg.core_a);
+    let b = kind(
+        cfg.colour_b,
+        cfg.banded_b
+            .then(|| cfg.colour_b.map(|x| x * cfg.core_darkness)),
+    );
+    (a.0 - b.0)
+        .abs()
+        .max((a.1 - b.1).abs())
+        .max((a.2 - b.2).abs())
+}
+
 /// Distance from which an item's dark core covers a whole retina pixel
 /// (0 if no item has a core). Closer than this, the pattern can be seen;
 /// farther, it blurs into the item's average grey.
 pub fn pattern_range(cfg: &Config) -> f32 {
-    if !cfg.banded_b || cfg.retina_pixels == 0 {
+    if !(cfg.banded_b || cfg.core_a.is_some()) || cfg.retina_pixels == 0 {
         return 0.0;
     }
     let pixel = 2.0 * cfg.eye_half_fov / cfg.retina_pixels as f32;
@@ -628,7 +663,7 @@ fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out:
     let bg = cfg.background;
 
     // Ray k looks at angle half - (k + 0.5) * step: k = 0 is the far left.
-    let mut draw = |ox: f32, oy: f32, r: f32, colour: [f32; 3], banded: bool| {
+    let mut draw = |ox: f32, oy: f32, r: f32, colour: [f32; 3], core: Option<[f32; 3]>| {
         let dx = wrap_delta(ox - x, cfg.width);
         let dy = wrap_delta(oy - y, cfg.height);
         let d = (dx * dx + dy * dy).sqrt();
@@ -653,11 +688,11 @@ fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out:
             }
             depth[k] = d;
             let mut c = colour;
-            if banded {
-                // Dark core: the middle of the disc (`core_width` of it).
+            if let Some(core) = core {
+                // The middle of the disc (`core_width` of it).
                 let theta = half - (k as f32 + 0.5) * step;
                 if ((theta - rel) / w).abs() < cfg.core_width {
-                    c = c.map(|x| x * cfg.core_darkness);
+                    c = core;
                 }
             }
             col[k] = if cfg.fade_to_background {
@@ -675,12 +710,12 @@ fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out:
             f.y,
             cfg.item_radius,
             food_colour(cfg, f),
-            is_banded(cfg, f),
+            core_colour(cfg, f),
         );
     });
     scene.rock_grid.around(x, y, reach, |i| {
         let r = &scene.rocks[i as usize];
-        draw(r.x, r.y, cfg.rock_radius, rock_colour(cfg, r), false);
+        draw(r.x, r.y, cfg.rock_radius, rock_colour(cfg, r), None);
     });
     for p in 0..px {
         for c in 0..3 {
@@ -932,6 +967,33 @@ mod tests {
             prev = Some((gap, range));
         }
         assert_eq!(pattern_range(&Config::at_level(8)), 0.0);
+    }
+
+    #[test]
+    fn inside_out_leaves_no_one_pixel_cue() {
+        // Levels 17–20: the one-pixel cue shrinks to nothing; at 20 both
+        // kinds show the same greys in equal shares.
+        let mut prev = f32::INFINITY;
+        for level in 17..=20 {
+            let c = Config::at_level(level);
+            let cue = one_pixel_cue(&c);
+            assert!(cue < prev, "level {level}: {cue} >= {prev}");
+            assert!(pattern_range(&c) > c.eat_radius);
+            prev = cue;
+        }
+        assert!(prev < 1e-4, "level 20 still has a one-pixel cue: {prev}");
+        assert!(one_pixel_cue(&Config::at_level(14)) > 0.1, "dark spot cue");
+        assert_eq!(one_pixel_cue(&Config::at_level(1)).max(0.0) > 0.0, true);
+        // Up close, food at level 20 is dark at the sides, bright in the
+        // middle; poison the other way round.
+        let mut cfg = Config::at_level(20);
+        cfg.retina_noise = 0.0;
+        cfg.colour_jitter = 0.0;
+        let mid = N_BODY + (cfg.retina_pixels / 2) * 3;
+        let edge = N_BODY + (cfg.retina_pixels / 2 - 3) * 3;
+        let food = look(&cfg, vec![item(110.0, 100.0, 0)], vec![]);
+        let poison = look(&cfg, vec![item(110.0, 100.0, 1)], vec![]);
+        assert!(food[mid] > food[edge] && poison[mid] < poison[edge]);
     }
 
     #[test]

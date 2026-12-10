@@ -41,6 +41,11 @@ pub struct Config {
     /// is (its colour is multiplied by this).
     pub core_width: f32,
     pub core_darkness: f32,
+    /// Kind A's middle (same width as the spot) has this colour. With a dark
+    /// rim and a bright middle, kind A is kind B inside out: the same greys,
+    /// in a different order.
+    #[serde(default)]
+    pub core_a: Option<[f32; 3]>,
     /// Colour of empty space on the retina, and per-pixel noise on top.
     pub background: [f32; 3],
     /// Greyscale eyes: every pixel shows its brightness (luminance) on all
@@ -117,6 +122,7 @@ impl Default for Config {
             banded_b: false,
             core_width: 1.0 / 3.0,
             core_darkness: 0.25,
+            core_a: None,
             background: [0.05, 0.05, 0.08],
             greyscale: false,
             fade_to_background: false,
@@ -154,7 +160,7 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 16;
+pub const MAX_LEVEL: u8 = 20;
 
 /// First level of the greyscale path (towards camera images).
 pub const FIRST_GREY_LEVEL: u8 = 7;
@@ -217,6 +223,7 @@ impl Config {
         self.banded_b = d.banded_b;
         self.core_width = d.core_width;
         self.core_darkness = d.core_darkness;
+        self.core_a = d.core_a;
         self.item_radius = d.item_radius;
         self.retina_noise = d.retina_noise;
         self.rock_count = d.rock_count;
@@ -264,7 +271,6 @@ impl Config {
     /// The greyscale path, towards camera images: brightness only, on a
     /// mid-grey ground. Far items fade into the ground's grey.
     fn apply_grey_level(&mut self, level: u8) {
-        let d = Config::default();
         self.greyscale = true;
         self.fade_to_background = true;
         self.background = [0.5, 0.5, 0.5];
@@ -295,6 +301,10 @@ impl Config {
                 // Rim brightness that gives the spotted kind the plain kind's
                 // average grey.
                 let same_average = PLAIN / (1.0 - width * (1.0 - dark));
+                if level >= 17 {
+                    self.apply_inside_out_level(level);
+                    return;
+                }
                 let (rim, radius, width, dark) = match level {
                     9 => (0.4, 6.0, 0.5, 0.1),
                     10 => (0.55, 6.0, 0.5, 0.1),
@@ -305,13 +315,7 @@ impl Config {
                     15 => (same_average, 4.5, width, dark),
                     _ => (same_average, 3.0, width, dark),
                 };
-                // Make looking pay: still food (time to look before eating),
-                // a harsher poison, and brains at a quarter of the price.
-                self.food_speed = 0.0;
-                self.poison_energy = -60.0;
-                self.neuron_cost = d.neuron_cost * 0.25;
-                self.synapse_cost = d.synapse_cost * 0.25;
-                self.spike_cost = d.spike_cost * 0.25;
+                self.shape_pressure();
                 self.colour_a = [PLAIN; 3];
                 self.colour_b = [rim; 3];
                 self.banded_b = true;
@@ -320,6 +324,41 @@ impl Config {
                 self.core_darkness = dark;
             }
         }
+    }
+
+    /// Shape levels (9+): make looking pay. Still food (time to look before
+    /// eating), a harsher poison, and brains at a quarter of the price.
+    fn shape_pressure(&mut self) {
+        let d = Config::default();
+        self.food_speed = 0.0;
+        self.poison_energy = -60.0;
+        self.neuron_cost = d.neuron_cost * 0.25;
+        self.synapse_cost = d.synapse_cost * 0.25;
+        self.spike_cost = d.spike_cost * 0.25;
+    }
+
+    /// Levels 17–20: towards two kinds made of the same greys in a different
+    /// order. Kind B (bright rim, dark middle) stays; kind A gets a bright
+    /// middle and its rim darkens step by step until A is B inside out, so
+    /// no single pixel (brightest, darkest, average) tells them apart.
+    /// Big still items, harsh poison and cheap brains, as on levels 9–16.
+    fn apply_inside_out_level(&mut self, level: u8) {
+        self.shape_pressure();
+        self.banded_b = true;
+        const BRIGHT: f32 = 0.956;
+        const DARK: f32 = 0.2;
+        let rim_a = match level {
+            17 => 0.65,
+            18 => 0.45,
+            19 => 0.3,
+            _ => BRIGHT * DARK,
+        };
+        self.colour_a = [rim_a; 3];
+        self.core_a = Some([BRIGHT; 3]);
+        self.colour_b = [BRIGHT; 3];
+        self.core_width = 0.5;
+        self.core_darkness = DARK;
+        self.item_radius = 6.0;
     }
 
     pub fn at_level(level: u8) -> Self {

@@ -9,7 +9,7 @@
 use evobrain_core::config::{level_info, MAX_LEVEL};
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
-use evobrain_core::world::{food_colour, is_banded, rock_colour, Agent, Food, SAVE_VERSION};
+use evobrain_core::world::{core_colour, food_colour, rock_colour, Agent, Food, SAVE_VERSION};
 use evobrain_core::{Config, SaveFile, World};
 use macroquad::prelude::*;
 use std::cell::RefCell;
@@ -40,17 +40,26 @@ fn kind_colour(cfg: &Config, kind: u8) -> Color {
         cfg.colour_b
     })
 }
-/// A food item: a disc, with a dark core (`core` = (width, darkness)) for
-/// the banded kind.
-fn draw_item(x: f32, y: f32, r: f32, c: Color, core: Option<(f32, f32)>) {
+/// A food item: a disc, with a middle of another grey (`core` = (width,
+/// colour)): kind B's dark spot, or kind A's own middle.
+fn draw_item(x: f32, y: f32, r: f32, c: Color, core: Option<(f32, Color)>) {
     draw_circle(x, y, r, c);
-    if let Some((width, dark)) = core {
-        draw_circle(x, y, r * width, mix(c, rgb(0x000000), 1.0 - dark));
+    if let Some((width, cc)) = core {
+        draw_circle(x, y, r * width, cc);
     }
 }
 
-fn item_core(cfg: &Config, f: &Food) -> Option<(f32, f32)> {
-    is_banded(cfg, f).then_some((cfg.core_width, cfg.core_darkness))
+fn item_core(cfg: &Config, f: &Food) -> Option<(f32, Color)> {
+    core_colour(cfg, f).map(|c| (cfg.core_width, c3(c)))
+}
+
+/// The middle of a kind, for legends (no jitter).
+fn kind_core(cfg: &Config, kind: u8) -> Option<(f32, Color)> {
+    let f = Food {
+        kind,
+        ..Food::default()
+    };
+    item_core(cfg, &f)
 }
 fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::new(
@@ -627,7 +636,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
         Tab::Eyes => vec![
             chart(
                 "Environment level",
-                "1–6 colours… · 7 grey · 8 grey shades · 9–16 spots: from darker to same average grey, big to small",
+                "1–6 colours… · 7–8 grey · 9–16 spots: darker to same average, big to small · 17–20 inside out",
                 Count,
                 vec![s("level", AMBER, |w| {
                     (w.level > 0).then_some(w.level as f32)
@@ -689,6 +698,12 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("distance", PINK, |w| {
                     (w.pattern_range > 0.0).then_some(w.pattern_range)
                 })],
+            ),
+            chart(
+                "One-pixel cue left",
+                "Largest gap between kinds in brightest, darkest or average grey (0 = only the arrangement)",
+                Number,
+                vec![s("cue", AMBER, |w| Some(w.one_pixel_cue))],
             ),
             chart(
                 "Speed when eating",
@@ -1693,8 +1708,7 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
     let size = u * 0.62;
     let good = w.good_kind;
     let edible = kind_colour(&w.cfg, good);
-    let edible_banded =
-        (w.cfg.banded_b && good == 1).then_some((w.cfg.core_width, w.cfg.core_darkness));
+    let edible_banded = kind_core(&w.cfg, good);
     let flips = w.cfg.flip_period > 0;
     let lvl = format!("Level {} · {}", w.cfg.level, level_info(w.cfg.level).0);
     let label = if flips {
@@ -1760,13 +1774,7 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
     } else {
         draw_circle_lines(lx, ly, u * 0.3, 1.0, alpha(RED, 0.6));
     }
-    draw_item(
-        lx,
-        ly,
-        u * 0.16,
-        poison,
-        (w.cfg.banded_b && good == 0).then_some((w.cfg.core_width, w.cfg.core_darkness)),
-    );
+    draw_item(lx, ly, u * 0.16, poison, kind_core(&w.cfg, 1 - good));
     lx += u * 0.5;
     lx += txt_c("poison", lx, ly, leg, DIM, false) + u * 0.7;
     for (k, t) in [0.0, 0.5, 1.0].iter().enumerate() {
@@ -2884,8 +2892,7 @@ async fn main() {
                 sy,
                 ss * 0.4,
                 edible,
-                (w.cfg.banded_b && w.good_kind == 1)
-                    .then_some((w.cfg.core_width, w.cfg.core_darkness)),
+                kind_core(&w.cfg, w.good_kind),
             );
             txt_c("edible", sx + ss * 1.1, sy, ss, DIM, false);
         }
