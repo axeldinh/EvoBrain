@@ -46,6 +46,11 @@ The genome does not list synapses. It holds rules for growing a brain:
   sparse); weak old synapses are pruned.
 - All learning parameters (learning rate, trace lengths, growth rate,
   pruning threshold…) are genes and evolve.
+- Speed: synapses are updated only when one of their two neurons spikes;
+  they then catch up on the ticks they missed in one step (the dopamine
+  between two spikes is summed as it arrives). This gives the same weights
+  as updating every synapse every tick, at a fraction of the cost:
+  `evobrain bench` compares the two on a brain of about 2,300 neurons.
 
 ### Body and world
 - Eyes: a 1D colour retina, 12 pixels × (red, green, blue) over a 120°
@@ -117,7 +122,7 @@ the simulation.
 | Overview | population, edible meals vs a colour-blind eater, generation, energy, births/deaths/reseeds, founder lineages | Is evolution running, and do they pick the right colour? |
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, learning/growth/mutation-rate genes | Do brains learn within a lifetime? |
 | Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
-| Brains | neurons, synapses, hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost? |
+| Brains | neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
 | Eyes | level, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses | What do the eyes look at? |
 
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
@@ -148,6 +153,7 @@ cargo run --release -p evobrain-app                 # viewer
 cargo run --release -p evobrain-cli -- run --preset level1 --ticks 2000000 \
     --csv log.csv --save world.json                 # long headless run
 cargo run --release -p evobrain-cli -- run --load world.json --level 2   # resume, harder
+cargo run --release -p evobrain-cli -- bench --drive 0  # brain speed, new vs old update
 ```
 
 ## Releases
