@@ -377,6 +377,15 @@ overlay, retina, sensor spikes per pixel, camera and brain fps, Good /
 Bad dopamine buttons. `EVOBRAIN_FAKE_CAMERA=1` for a synthetic camera on
 any platform. Android camera: later (JNI).
 
+**M7 (Dec 2026).** `retina_rows` (odd, default 1; middle row = the 1D
+eye, same inputs at any number of rows; one ray per column, rows filled
+from its nearest hit; round discs with round spots; sheet `rows` gene).
+Lineage B at level 20: ×2.8–×3.9 through 3, 5 and 9 rows; pixels read
+15 → 34, sensors off the middle row 2% → 19%, sheet rows 1.2 → 2.5. Not
+needed at level 20 but adopted. Population size matters: with the usual
+food the 5-row run died out (250-neuron brains, 80% of the energy, 40–60
+agents); with twice the food, 110–140 agents.
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

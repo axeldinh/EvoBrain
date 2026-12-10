@@ -22,7 +22,7 @@
 //! after a meal of the other kind), so within a gap a weight only moves one
 //! way and clamping once at the end equals clamping every tick.
 
-use crate::genome::{sheet_neuron, Genome, Role, N_MOTORS};
+use crate::genome::{sheet_neuron, Eye, Genome, Role, N_MOTORS};
 use crate::rng::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -195,9 +195,9 @@ pub struct Brain {
 }
 
 impl Brain {
-    /// Grow a brain from a genome (development). `px` = retina width, which
-    /// sensor sheets need to find their pixels.
-    pub fn develop(g: &Genome, px: usize, rng: &mut Rng) -> Brain {
+    /// Grow a brain from a genome (development). `eye` = the retina's size,
+    /// which sensor sheets need to find their pixels.
+    pub fn develop(g: &Genome, eye: Eye, rng: &mut Rng) -> Brain {
         let mut ntype = Vec::new();
         let mut pos = Vec::new();
         let mut sensor_neurons = Vec::new();
@@ -211,7 +211,7 @@ impl Brain {
                 ntype.push(ti as u16);
                 let place = match t.role {
                     Role::Sheet(_) => {
-                        let (input, place) = sheet_neuron(t, k, px);
+                        let (input, place) = sheet_neuron(t, k, eye);
                         sensor_neurons.push((id, input as u16));
                         place
                     }
@@ -751,7 +751,7 @@ mod tests {
     fn develops_and_runs() {
         let mut rng = Rng::new(11);
         let g = Genome::random(&mut rng, 24);
-        let mut b = Brain::develop(&g, 24, &mut rng);
+        let mut b = Brain::develop(&g, Eye::new(24, 1), &mut rng);
         assert_eq!(b.len(), g.total_neurons());
         let sensors = [0.5f32; 75];
         for _ in 0..1000 {
@@ -794,7 +794,7 @@ mod tests {
             weight: 1.5,
             radius: 10.0,
         });
-        let mut b = Brain::develop(&g, 24, &mut rng);
+        let mut b = Brain::develop(&g, Eye::new(24, 1), &mut rng);
         let mut on = [0.0f32; 75];
         on[input] = 1.0;
         let mut m = [0.0; N_MOTORS];
@@ -811,7 +811,7 @@ mod tests {
     fn lazy_matches_dense() {
         let mut rng = Rng::new(3);
         let g = benchmark_genome(&mut rng, 400);
-        let mut a = Brain::develop(&g, 24, &mut rng);
+        let mut a = Brain::develop(&g, Eye::new(24, 1), &mut rng);
         let mut b = a.clone();
         let (mut ra, mut rb) = (Rng::new(9), Rng::new(9));
         let sensors = vec![0.6f32; 40];
@@ -857,7 +857,7 @@ mod tests {
             g.hebb_mix = hebb;
             g.in_norm = 0.0;
             g.homeo_plus = 0.0;
-            let mut b = Brain::develop(&g, 24, &mut rng);
+            let mut b = Brain::develop(&g, Eye::new(24, 1), &mut rng);
             let before: Vec<f32> = b.out.iter().flatten().map(|s| s.w).collect();
             let sensors = vec![0.8f32; 40];
             for _ in 0..300 {
@@ -895,7 +895,7 @@ mod tests {
                 t.gain = 1.0;
                 t.refractory = 1;
             }
-            let mut b = Brain::develop(&g, 24, &mut rng);
+            let mut b = Brain::develop(&g, Eye::new(24, 1), &mut rng);
             let sensors = vec![1.0f32; 75];
             let mut spikes = 0;
             for t in 0..2000 {

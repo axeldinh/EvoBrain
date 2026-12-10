@@ -14,7 +14,7 @@
 
 use crate::brain::Brain;
 use crate::config::Config;
-use crate::genome::{input_pixel, Genome, CHANNELS, N_BODY};
+use crate::genome::{input_pixel, Eye, Genome, CHANNELS, N_BODY};
 use crate::rng::Rng;
 use crate::world::Agent;
 use serde::{Deserialize, Serialize};
@@ -36,8 +36,18 @@ pub struct Gaze {
 
 /// Narrowest crop (most zoomed in), as a share of the frame's width.
 pub const MIN_WIDTH: f32 = 0.1;
-/// Height of the band the 1D eye reads, as a share of the crop's width.
+/// Height of the band a 1D eye reads, as a share of the crop's width. With
+/// rows, each row is a square pixel tall instead.
 pub const BAND: f32 = 0.15;
+
+/// Height of what the eye reads (all rows), as a share of the frame width.
+pub fn eye_height(gaze: Gaze, eye: Eye) -> f32 {
+    if eye.rows == 1 {
+        BAND * gaze.width
+    } else {
+        gaze.width / eye.cols as f32 * eye.rows as f32
+    }
+}
 /// How fast driving zooms (per tick, at full speed).
 pub const ZOOM_RATE: f32 = 0.02;
 /// Drive (mean wheel activity, 0..1) at which the zoom holds still.
@@ -65,37 +75,41 @@ impl Gaze {
     }
 }
 
-/// Fill `out` (retina pixels × 3 channels) with what the eye sees of the
-/// frame through `gaze`: the mean grey of each column of the band, in
-/// [0,1], on all three channels (greyscale).
-pub fn camera_retina(frame: &Frame, gaze: Gaze, adapt: bool, out: &mut [f32]) {
-    let px = out.len() / CHANNELS.len();
-    if px == 0 || frame.width == 0 || frame.height == 0 {
+/// Fill `out` (all retina pixels × 3 channels, slots as in `genome::Eye`)
+/// with what the eye sees of the frame through `gaze`: the mean grey of
+/// each pixel's patch, in [0,1], on all three channels (greyscale). Rows
+/// are stacked around the frame's middle line.
+pub fn camera_retina(frame: &Frame, gaze: Gaze, eye: Eye, adapt: bool, out: &mut [f32]) {
+    let px = eye.cols;
+    if out.len() < eye.pixels() * CHANNELS.len() || frame.width == 0 || frame.height == 0 {
         return;
     }
     let (fw, fh) = (frame.width as f32, frame.height as f32);
     let x0 = (gaze.x - gaze.width / 2.0) * fw;
     let col_w = gaze.width * fw / px as f32;
-    let band = (BAND * gaze.width * fw).clamp(1.0, fh);
-    let y0 = (fh - band) / 2.0;
-    let mut values = vec![0.0f32; px];
-    for (p, v) in values.iter_mut().enumerate() {
-        let nx = (col_w.ceil() as usize).clamp(1, SAMPLES);
-        let ny = (band.ceil() as usize).clamp(1, SAMPLES);
-        let mut sum = 0u32;
-        for i in 0..nx {
-            let x = x0 + col_w * (p as f32 + (i as f32 + 0.5) / nx as f32);
-            let xi = (x as usize).min(frame.width - 1);
-            for j in 0..ny {
-                let y = y0 + band * (j as f32 + 0.5) / ny as f32;
-                let yi = (y as usize).min(frame.height - 1);
-                sum += frame.luma[yi * frame.width + xi] as u32;
+    let row_h = (eye_height(gaze, eye) * fw / eye.rows as f32).max(1.0);
+    let top = fh / 2.0 - row_h * eye.rows as f32 / 2.0;
+    let mut values = vec![0.0f32; eye.pixels()];
+    let nx = (col_w.ceil() as usize).clamp(1, SAMPLES);
+    let ny = (row_h.ceil() as usize).clamp(1, SAMPLES);
+    for row in 0..eye.rows {
+        let y0 = top + row as f32 * row_h;
+        for p in 0..px {
+            let mut sum = 0u32;
+            for i in 0..nx {
+                let x = x0 + col_w * (p as f32 + (i as f32 + 0.5) / nx as f32);
+                let xi = (x.max(0.0) as usize).min(frame.width - 1);
+                for j in 0..ny {
+                    let y = y0 + row_h * (j as f32 + 0.5) / ny as f32;
+                    let yi = (y.max(0.0) as usize).min(frame.height - 1);
+                    sum += frame.luma[yi * frame.width + xi] as u32;
+                }
             }
+            values[eye.slot(p, row)] = sum as f32 / (nx * ny) as f32 / 255.0;
         }
-        *v = sum as f32 / (nx * ny) as f32 / 255.0;
     }
     if adapt {
-        let mean = values.iter().sum::<f32>() / px as f32;
+        let mean = values.iter().sum::<f32>() / values.len() as f32;
         for v in values.iter_mut() {
             *v = (0.5 + (*v - mean)).clamp(0.0, 1.0);
         }
@@ -121,8 +135,9 @@ pub struct Watcher {
     pub frames: u64,
     pub ticks: u64,
     pub spikes: u64,
-    /// Spikes of the sensor neurons reading each retina pixel.
+    /// Spikes of the sensor neurons reading each column of the retina.
     pub pixel_spikes: Vec<u64>,
+    pub eye: Eye,
 }
 
 /// What one frame did.
@@ -136,8 +151,9 @@ pub struct Look {
 impl Watcher {
     /// Copy an agent (its genome, brain as it is now, and random stream).
     pub fn new(agent: &Agent, cfg: &Config) -> Watcher {
-        let px = cfg.retina_pixels;
-        let mut inputs = vec![0.0; crate::genome::n_inputs(px)];
+        let eye = cfg.eye();
+        let px = eye.cols;
+        let mut inputs = vec![0.0; crate::genome::n_inputs(eye.pixels())];
         inputs[0] = 0.5; // half hungry, no taste
         Watcher {
             genome: agent.genome.clone(),
@@ -152,6 +168,7 @@ impl Watcher {
             ticks: 0,
             spikes: 0,
             pixel_spikes: vec![0; px],
+            eye,
         }
     }
 
@@ -160,7 +177,13 @@ impl Watcher {
     pub fn look(&mut self, frame: &Frame, ticks: u32, reward: f32) -> Look {
         let mut spikes = 0;
         for t in 0..ticks.max(1) {
-            camera_retina(frame, self.gaze, self.adapt, &mut self.inputs[N_BODY..]);
+            camera_retina(
+                frame,
+                self.gaze,
+                self.eye,
+                self.adapt,
+                &mut self.inputs[N_BODY..],
+            );
             let m = self.brain.step(
                 &self.genome,
                 &self.inputs,
@@ -175,7 +198,7 @@ impl Watcher {
             for &(n, input) in &self.brain.sensor_neurons {
                 if self.brain.spiked[n as usize] {
                     if let Some((p, _)) = input_pixel(input as usize) {
-                        if let Some(c) = self.pixel_spikes.get_mut(p) {
+                        if let Some(c) = self.pixel_spikes.get_mut(self.eye.place(p).0) {
                             *c += 1;
                         }
                     }
@@ -192,9 +215,24 @@ impl Watcher {
         }
     }
 
-    /// The retina as last seen (one grey per pixel).
+    /// The middle row of the retina as last seen (one grey per pixel).
     pub fn retina(&self) -> Vec<f32> {
-        self.inputs[N_BODY..].iter().step_by(3).copied().collect()
+        self.inputs[N_BODY..N_BODY + self.eye.cols * 3]
+            .iter()
+            .step_by(3)
+            .copied()
+            .collect()
+    }
+
+    /// The whole retina, row by row from the top.
+    pub fn retina_rows(&self) -> Vec<Vec<f32>> {
+        (0..self.eye.rows)
+            .map(|row| {
+                (0..self.eye.cols)
+                    .map(|col| self.inputs[N_BODY + self.eye.slot(col, row) * 3])
+                    .collect()
+            })
+            .collect()
     }
 }
 
@@ -220,11 +258,11 @@ mod tests {
         };
         let mut out = vec![0.0; 12 * 3];
         let whole = Gaze { x: 0.5, width: 1.0 };
-        camera_retina(&f, whole, false, &mut out);
+        camera_retina(&f, whole, Eye::new(12, 1), false, &mut out);
         assert!(out[..6 * 3].iter().all(|&v| v > 0.99), "{out:?}");
         assert!(out[6 * 3..].iter().all(|&v| v < 0.01), "{out:?}");
         // Adapted: around the ground's grey.
-        camera_retina(&f, whole, true, &mut out);
+        camera_retina(&f, whole, Eye::new(12, 1), true, &mut out);
         assert!((out[0] - 1.0).abs() < 1e-6 && (out[33] - 0.0).abs() < 1e-6);
         // Zoomed on the left quarter: all white, then grey when adapted.
         camera_retina(
@@ -233,6 +271,7 @@ mod tests {
                 x: 0.125,
                 width: 0.25,
             },
+            Eye::new(12, 1),
             false,
             &mut out,
         );
@@ -243,10 +282,33 @@ mod tests {
                 x: 0.125,
                 width: 0.25,
             },
+            Eye::new(12, 1),
             true,
             &mut out,
         );
         assert!(out.iter().all(|&v| (v - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn rows_read_above_and_below() {
+        // Top half white, bottom half black; 3 rows of square pixels.
+        let luma = frame(120, 120, |_, y| if y < 60 { 255 } else { 0 });
+        let f = Frame {
+            width: 120,
+            height: 120,
+            luma: &luma,
+        };
+        let eye = Eye::new(12, 3);
+        let mut out = vec![0.0; eye.pixels() * 3];
+        camera_retina(&f, Gaze { x: 0.5, width: 1.0 }, eye, false, &mut out);
+        let at = |col, row| out[eye.slot(col, row) * 3];
+        for col in 0..12 {
+            assert!(at(col, 0) > 0.99 && at(col, 2) < 0.01, "col {col}");
+            assert!(
+                (at(col, 1) - 0.5).abs() < 0.01,
+                "middle row straddles the edge"
+            );
+        }
     }
 
     #[test]

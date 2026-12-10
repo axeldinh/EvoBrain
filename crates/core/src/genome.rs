@@ -29,9 +29,58 @@ pub const BODY_INPUTS: [&str; 3] = ["hunger", "taste A", "taste B"];
 pub const N_BODY: usize = BODY_INPUTS.len();
 pub const CHANNELS: [&str; 3] = ["red", "green", "blue"];
 
-/// Total number of inputs for a retina of `px` pixels.
+/// Total number of inputs for a retina of `px` pixels (all rows).
 pub fn n_inputs(px: usize) -> usize {
     N_BODY + px * CHANNELS.len()
+}
+
+/// The eye's size: `cols` pixels across (`retina_pixels`) and `rows` rows
+/// (`retina_rows`, odd, 1 = a 1D eye). Pixels are stored middle row first,
+/// so slots `0..cols` are exactly a 1D eye's pixels whatever the number of
+/// rows: switching rows on or off never moves what a sensor reads. The
+/// other rows follow, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Eye {
+    pub cols: usize,
+    pub rows: usize,
+}
+
+impl Eye {
+    pub fn new(cols: usize, rows: usize) -> Eye {
+        Eye {
+            cols: cols.max(1),
+            rows: rows.max(1) | 1,
+        }
+    }
+    pub fn pixels(&self) -> usize {
+        self.cols * self.rows
+    }
+    /// The middle row (row 0 = top).
+    pub fn mid(&self) -> usize {
+        self.rows / 2
+    }
+    /// Storage slot of the pixel at (`col`, `row`).
+    pub fn slot(&self, col: usize, row: usize) -> usize {
+        let (col, row) = (col.min(self.cols - 1), row.min(self.rows - 1));
+        let mid = self.mid();
+        let block = match row.cmp(&mid) {
+            std::cmp::Ordering::Equal => 0,
+            std::cmp::Ordering::Less => row + 1,
+            std::cmp::Ordering::Greater => row,
+        };
+        block * self.cols + col
+    }
+    /// (`col`, `row`) of a storage slot.
+    pub fn place(&self, slot: usize) -> (usize, usize) {
+        let (block, col) = (slot / self.cols, slot % self.cols);
+        let mid = self.mid();
+        let row = match block {
+            0 => mid,
+            b if b <= mid => b - 1,
+            b => b,
+        };
+        (col, row.min(self.rows - 1))
+    }
 }
 
 /// (pixel, channel) for a retina input, `None` for a body input.
@@ -116,18 +165,32 @@ impl NeuronType {
 }
 
 /// The pixel and input read by neuron `k` of a sheet, and where it sits on
-/// the brain sheet (in eye order, like single sensors).
-pub fn sheet_neuron(t: &NeuronType, k: usize, px: usize) -> (usize, (f32, f32)) {
+/// the brain sheet (in eye order, like single sensors). A sheet has
+/// `rows` rows (no more than the eye has), centred on the middle row;
+/// its neurons fill the rows one after the other.
+pub fn sheet_neuron(t: &NeuronType, k: usize, eye: Eye) -> (usize, (f32, f32)) {
     let c = match t.role {
         Role::Sheet(c) => (c as usize).min(CHANNELS.len() - 1),
         _ => 0,
     };
     let n = (t.count as usize).max(1);
+    let rows = (t.rows as usize).clamp(1, eye.rows).min(n);
+    let cols = n.div_ceil(rows);
+    let (ci, ri) = (k % cols, k / cols);
     let (a, b) = (t.eye_from.min(t.eye_to), t.eye_from.max(t.eye_to));
-    let u = a + (b - a) * (k as f32 + 0.5) / n as f32;
-    let p = ((u * px as f32) as usize).min(px.max(1) - 1);
-    let input = N_BODY + p * CHANNELS.len() + c;
-    (input, (0.03 + 0.06 * c as f32, u.clamp(0.0, 1.0)))
+    let u = a + (b - a) * (ci as f32 + 0.5) / cols as f32;
+    let col = ((u * eye.cols as f32) as usize).min(eye.cols - 1);
+    // Rows centred on the middle row.
+    let row = (eye.mid() + ri).saturating_sub(rows / 2).min(eye.rows - 1);
+    let input = N_BODY + eye.slot(col, row) * CHANNELS.len() + c;
+    let off = row as f32 - eye.mid() as f32;
+    (
+        input,
+        (
+            (0.03 + 0.06 * c as f32 + 0.012 * off).clamp(0.0, 1.0),
+            u.clamp(0.0, 1.0),
+        ),
+    )
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -499,6 +562,14 @@ impl Genome {
                 if rng.chance(0.005) {
                     t.role = Role::Sheet(((c as usize + 1 + rng.below(2)) % CHANNELS.len()) as u8);
                 }
+                // Rows (they only count where the eye has them).
+                if rng.chance(0.01) {
+                    t.rows = if rng.chance(0.5) {
+                        t.rows.saturating_sub(1).max(1)
+                    } else {
+                        (t.rows + 1).min(31)
+                    };
+                }
             }
             if t.role == Role::Hidden && rng.chance(0.005) {
                 t.tiled = !t.tiled;
@@ -718,6 +789,44 @@ mod tests {
         assert_eq!(input_name(N_BODY + 5), "pixel 2 blue");
     }
 
+    /// Slots: middle row first (a 1D eye's pixels), then the others.
+    #[test]
+    fn eye_slots_keep_the_middle_row_first() {
+        let e = Eye::new(12, 5);
+        assert_eq!(e.mid(), 2);
+        for col in 0..12 {
+            assert_eq!(e.slot(col, 2), col, "middle row = 1D eye");
+        }
+        let mut seen = std::collections::HashSet::new();
+        for row in 0..5 {
+            for col in 0..12 {
+                let s = e.slot(col, row);
+                assert!(s < e.pixels() && seen.insert(s));
+                assert_eq!(e.place(s), (col, row));
+            }
+        }
+        assert_eq!(Eye::new(12, 4).rows, 5, "rows are odd");
+        // A sheet with 3 rows on a 5-row eye: rows 1, 2, 3.
+        let mut rng = Rng::new(2);
+        let mut g = Genome::random(&mut rng, 12);
+        let mut t = g.new_sheet(12, &mut rng);
+        (t.eye_from, t.eye_to, t.rows) = (0.0, 1.0, 3);
+        let rows: std::collections::BTreeSet<usize> = (0..12)
+            .map(|k| e.place(input_pixel(sheet_neuron(&t, k, e).0).unwrap().0).1)
+            .collect();
+        assert_eq!(rows.into_iter().collect::<Vec<_>>(), vec![1, 2, 3]);
+        // On a 1D eye the same sheet is one row of 12.
+        let one: Vec<usize> = (0..12)
+            .map(|k| {
+                input_pixel(sheet_neuron(&t, k, Eye::new(12, 1)).0)
+                    .unwrap()
+                    .0
+            })
+            .collect();
+        assert_eq!(one.len(), 12);
+        assert!(one.iter().all(|&p| p < 12));
+    }
+
     /// A sheet covers its stretch of the eye at any eye width: same gene,
     /// more pixels when the eye is wider.
     #[test]
@@ -730,7 +839,7 @@ mod tests {
         t.eye_to = 1.0;
         for px in [12usize, 48] {
             let pixels: Vec<usize> = (0..8)
-                .map(|k| input_pixel(sheet_neuron(&t, k, px).0).unwrap())
+                .map(|k| input_pixel(sheet_neuron(&t, k, Eye::new(px, 1)).0).unwrap())
                 .map(|(p, c)| {
                     assert_eq!(c, 1);
                     p
@@ -742,7 +851,11 @@ mod tests {
         }
         t.count = 48;
         let p48: std::collections::HashSet<usize> = (0..48)
-            .map(|k| input_pixel(sheet_neuron(&t, k, 48).0).unwrap().0)
+            .map(|k| {
+                input_pixel(sheet_neuron(&t, k, Eye::new(48, 1)).0)
+                    .unwrap()
+                    .0
+            })
             .collect();
         assert_eq!(
             p48.len(),

@@ -9,7 +9,7 @@
 mod share;
 mod webcam;
 
-use evobrain_core::camera::{Frame, Watcher, BAND};
+use evobrain_core::camera::{eye_height, Frame, Watcher};
 use evobrain_core::config::{level_info, MAX_LEVEL};
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
@@ -2008,12 +2008,13 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
     // pixel = a sensor neuron reads that pixel, in the channel's colour.
     y += u * 1.05;
     txt_c("Retina", x0, y, size * 0.9, TEXT, false);
-    let px = cfg.retina_pixels;
-    if px > 0 && a.last_sensors.len() >= N_BODY + px * 3 {
-        let mut seen = vec![false; px];
+    let eye = cfg.eye();
+    let px = eye.cols;
+    if px > 0 && a.last_sensors.len() >= N_BODY + eye.pixels() * 3 {
+        let mut seen = vec![false; eye.pixels()];
         for &(_, input) in &b.sensor_neurons {
             if let Some((p, _)) = input_pixel(input as usize) {
-                if p < px {
+                if p < seen.len() {
                     seen[p] = true;
                 }
             }
@@ -2031,21 +2032,27 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
             u * 0.5,
         );
         let pw = strip.w / px as f32;
-        for p in 0..px {
-            let v = &a.last_sensors[N_BODY + p * 3..N_BODY + p * 3 + 3];
-            draw_rectangle(
-                strip.x + p as f32 * pw,
-                strip.y,
-                pw - 1.0,
-                strip.h,
-                c3([v[0], v[1], v[2]]),
-            );
+        // Rows top to bottom (one row = a 1D eye).
+        let rh = strip.h / eye.rows as f32;
+        for row in 0..eye.rows {
+            for p in 0..px {
+                let i = N_BODY + eye.slot(p, row) * 3;
+                let v = &a.last_sensors[i..i + 3];
+                draw_rectangle(
+                    strip.x + p as f32 * pw,
+                    strip.y + row as f32 * rh,
+                    pw - 1.0,
+                    rh.max(1.0),
+                    c3([v[0], v[1], v[2]]),
+                );
+            }
         }
         draw_rectangle_lines(strip.x, strip.y, strip.w, strip.h, 1.0, alpha(TEXT, 0.2));
         for &(_, input) in &b.sensor_neurons {
             if let Some((p, c)) = input_pixel(input as usize) {
-                if p < px {
-                    let tx = strip.x + p as f32 * pw + pw * (0.25 + 0.25 * c as f32);
+                if p < eye.pixels() {
+                    let col = eye.place(p).0;
+                    let tx = strip.x + col as f32 * pw + pw * (0.25 + 0.25 * c as f32);
                     draw_line(
                         tx,
                         strip.y + strip.h + 2.0,
@@ -2084,15 +2091,18 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
     // Receptive fields: for hidden neurons fed by the retina, the weight
     // each gets from every pixel (green = excitatory, red = inhibitory).
     let mut top = card.y + card.h + u * 1.6;
-    let px = cfg.retina_pixels.max(1);
+    let eye = cfg.eye();
+    let px = eye.cols;
     let mut fields: Vec<Option<Vec<f32>>> = vec![None; b.len()];
     for &(neuron, input) in &b.sensor_neurons {
         let Some((p, _)) = input_pixel(input as usize) else {
             continue;
         };
-        if p >= px {
+        if p >= eye.pixels() {
             continue;
         }
+        // Columns only: rows of a 2D eye add up.
+        let p = eye.place(p).0;
         let sign = if a.genome.types[b.ntype[neuron as usize] as usize].excitatory {
             1.0
         } else {
@@ -2469,6 +2479,17 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
                     whole: true,
                     get: |c| c.eye_range,
                     set: |c, v| c.eye_range = v,
+                },
+                Field {
+                    name: "Eye rows",
+                    hint: "1 = a 1D eye; 3, 5… also see above and below (odd)",
+                    step: 2.0,
+                    min: 1.0,
+                    max: 15.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.retina_rows as f32,
+                    set: |c, v| c.retina_rows = (v.round() as usize).max(1) | 1,
                 },
                 Field {
                     name: "Max neurons per brain",
@@ -3006,7 +3027,7 @@ fn draw_camera(app: &mut App, r: Rect, u: f32) {
         let g = wt.gaze;
         let gx = x0 + (g.x - g.width / 2.0) * dw;
         let gw = g.width * dw;
-        let band = (BAND * g.width * dw).max(2.0);
+        let band = (eye_height(g, wt.eye) * dw).max(2.0);
         draw_rectangle_lines(gx, y + (dh - band) / 2.0, gw, band, 2.0, ACCENT);
         draw_rectangle_lines(gx, y, gw, dh, 1.0, alpha(ACCENT, 0.4));
         y += dh + u * 0.6;
