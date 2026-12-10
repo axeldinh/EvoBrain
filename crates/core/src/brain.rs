@@ -168,6 +168,17 @@ pub struct Brain {
     inc_ok: bool,
     #[serde(skip)]
     fired: Vec<u16>,
+    /// Extra threshold from recent spikes (homeostasis, see
+    /// `Genome::homeo_plus`).
+    #[serde(default)]
+    pub theta: Vec<f32>,
+    /// Learning drive accumulated during life: from spike timing alone
+    /// (`hebb_mix`) and from dopamine. Their ratio says how much of the
+    /// learning happens without reward.
+    #[serde(default)]
+    pub hebb_drive: f32,
+    #[serde(default)]
+    pub dop_drive: f32,
     /// Sign of dopamine since the last flush (0 = none yet).
     #[serde(default)]
     dop_sign: i8,
@@ -291,6 +302,9 @@ impl Brain {
             inc_start: Vec::new(),
             inc_ok: false,
             fired: Vec::new(),
+            theta: vec![0.0; n],
+            hebb_drive: 0.0,
+            dop_drive: 0.0,
             dop_sign: 0,
         }
     }
@@ -319,7 +333,7 @@ impl Brain {
         structural_period: u32,
         rng: &mut Rng,
     ) -> [f32; N_MOTORS] {
-        self.begin_tick(sensors, reward, dopamine_decay, rng);
+        self.begin_tick(g, sensors, reward, dopamine_decay, rng);
         self.learn_lazy(g);
         self.end_tick(g, structural_period, rng)
     }
@@ -337,7 +351,7 @@ impl Brain {
         structural_period: u32,
         rng: &mut Rng,
     ) -> [f32; N_MOTORS] {
-        self.begin_tick(sensors, reward, dopamine_decay, rng);
+        self.begin_tick(g, sensors, reward, dopamine_decay, rng);
         self.learn_dense(g);
         self.end_tick(g, structural_period, rng)
     }
@@ -365,9 +379,24 @@ impl Brain {
     }
 
     /// Dopamine, sensor drive, membrane update and spikes.
-    fn begin_tick(&mut self, sensors: &[f32], reward: f32, dopamine_decay: f32, rng: &mut Rng) {
+    fn begin_tick(
+        &mut self,
+        g: &Genome,
+        sensors: &[f32],
+        reward: f32,
+        dopamine_decay: f32,
+        rng: &mut Rng,
+    ) {
         let n = self.len();
         self.dopamine = self.dopamine * dopamine_decay + reward;
+        // Learning drive this tick, for the stats.
+        self.hebb_drive += (g.learning_rate * g.hebb_mix).abs();
+        self.dop_drive += (g.learning_rate * self.dopamine).abs();
+        let homeo = g.homeo_plus > 0.0;
+        if self.theta.len() != n {
+            self.theta.resize(n, 0.0);
+        }
+        let theta_decay = (-1.0 / g.homeo_tau.max(1.0)).exp();
 
         // 1. Sensor drive.
         for &(i, s) in &self.sensor_neurons {
@@ -388,14 +417,21 @@ impl Brain {
             if self.noise[i] > 0.0 {
                 v += self.noise[i] * rng.normal();
             }
-            if v >= self.thr[i] {
+            let thr = self.thr[i] + self.theta[i];
+            if homeo {
+                self.theta[i] *= theta_decay;
+            }
+            if v >= thr {
                 self.spiked[i] = true;
                 self.v[i] = 0.0;
                 self.refr[i] = self.refractory[i];
                 self.fired.push(i as u16);
+                if homeo {
+                    self.theta[i] += g.homeo_plus;
+                }
             } else {
                 self.spiked[i] = false;
-                self.v[i] = v.max(-self.thr[i]);
+                self.v[i] = v.max(-thr);
             }
         }
         self.spikes_last_tick = self.fired.len() as u32;
@@ -409,7 +445,7 @@ impl Brain {
     fn learn_dense(&mut self, g: &Genome) {
         let n = self.len();
         let elig_decay = (-1.0 / g.elig_tau.max(1.0)).exp();
-        let lr_d = g.learning_rate * self.dopamine;
+        let lr_d = g.learning_rate * (g.hebb_mix + self.dopamine);
         let learn = lr_d.abs() > 1e-7;
         for pre in 0..n {
             let pre_spk = self.spiked[pre];
@@ -442,7 +478,7 @@ impl Brain {
         if !self.inc_ok {
             self.rebuild_incoming();
         }
-        let lr_d = g.learning_rate * self.dopamine;
+        let lr_d = g.learning_rate * (g.hebb_mix + self.dopamine);
         let lr_d = if lr_d.abs() > 1e-7 { lr_d } else { 0.0 };
         // Dopamine changed sign: everybody catches up first (see module docs).
         let sign = if lr_d > 0.0 { 1 } else if lr_d < 0.0 { -1 } else { 0 };
@@ -495,6 +531,31 @@ impl Brain {
         }
     }
 
+    /// Scale each neuron's excitatory input weights to sum to `in_norm`
+    /// (on settled weights).
+    fn normalise_inputs(&mut self, g: &Genome) {
+        let n = self.len();
+        let mut total = vec![0.0f32; n];
+        for (pre, o) in self.out.iter().enumerate() {
+            if self.sign[pre] > 0.0 {
+                for syn in o {
+                    total[syn.post as usize] += syn.w;
+                }
+            }
+        }
+        for (pre, o) in self.out.iter_mut().enumerate() {
+            if self.sign[pre] > 0.0 {
+                for syn in o.iter_mut() {
+                    let t = total[syn.post as usize];
+                    if t > 1e-6 {
+                        syn.w = (syn.w * g.in_norm / t).min(g.w_max);
+                    }
+                }
+            }
+        }
+        self.synapse_updates += 2 * self.synapse_count() as u64;
+    }
+
     fn rebuild_incoming(&mut self) {
         let n = self.len();
         self.inc_start.clear();
@@ -538,6 +599,9 @@ impl Brain {
                 self.settle_to(g.w_max);
             }
             self.rewire(g, structural_period, rng);
+            if g.in_norm > 0.0 {
+                self.normalise_inputs(g);
+            }
         }
 
         // 6. Motors: mean smoothed firing of each motor population.
@@ -687,6 +751,8 @@ mod tests {
         let mut rng = Rng::new(5);
         let mut g = Genome::random(&mut rng, 24);
         g.rules.clear();
+        g.homeo_plus = 0.0;
+        g.in_norm = 0.0;
         for t in g.types.iter_mut() {
             t.noise = 0.0;
         }
@@ -760,5 +826,58 @@ mod tests {
         assert!(sum_w > 0.0);
         assert!(max_dw < 1e-3, "weights differ by {max_dw}");
         assert!(a.synapse_updates < b.synapse_updates / 3);
+    }
+
+    /// Without dopamine, weights only change when hebb_mix > 0.
+    #[test]
+    fn hebbian_learning_needs_no_dopamine() {
+        let mut changed = Vec::new();
+        for hebb in [0.0, 0.2] {
+            let mut rng = Rng::new(3);
+            let mut g = benchmark_genome(&mut rng, 200);
+            g.hebb_mix = hebb;
+            g.in_norm = 0.0;
+            g.homeo_plus = 0.0;
+            let mut b = Brain::develop(&g, 24, &mut rng);
+            let before: Vec<f32> = b.out.iter().flatten().map(|s| s.w).collect();
+            let sensors = vec![0.8f32; 40];
+            for _ in 0..300 {
+                b.step(&g, &sensors, 0.0, 0.97, 0, &mut rng);
+            }
+            b.settle(&g);
+            let diff: f32 = b.out.iter().flatten().zip(&before).map(|(s, w)| (s.w - w).abs()).sum();
+            changed.push(diff);
+        }
+        assert!(changed[0] < 1e-6, "no dopamine, no hebb: {changed:?}");
+        assert!(changed[1] > 1e-2, "hebb_mix should change weights: {changed:?}");
+    }
+
+    /// Self-adjusting thresholds calm a neuron that is driven hard.
+    #[test]
+    fn homeostasis_lowers_busy_firing() {
+        let mut rates = Vec::new();
+        for homeo in [0.0, 0.2] {
+            let mut rng = Rng::new(5);
+            let mut g = Genome::random(&mut rng, 24);
+            g.rules.clear();
+            g.homeo_plus = homeo;
+            g.homeo_tau = 500.0;
+            for t in g.types.iter_mut() {
+                t.noise = 0.0;
+                t.gain = 1.0;
+                t.refractory = 1;
+            }
+            let mut b = Brain::develop(&g, 24, &mut rng);
+            let sensors = vec![1.0f32; 75];
+            let mut spikes = 0;
+            for t in 0..2000 {
+                b.step(&g, &sensors, 0.0, 0.97, 0, &mut rng);
+                if t >= 1000 {
+                    spikes += b.spikes_last_tick;
+                }
+            }
+            rates.push(spikes);
+        }
+        assert!(rates[1] * 2 < rates[0], "homeostasis should halve busy firing: {rates:?}");
     }
 }

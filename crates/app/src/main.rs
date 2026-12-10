@@ -436,6 +436,42 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 ],
             ),
             chart(
+                "Learning without reward",
+                "Share of learning driven by spike timing alone, not dopamine",
+                Percent,
+                vec![s("without reward", GREEN, |w| Some(w.unsupervised_share))],
+            ),
+            chart(
+                "Hebbian mix (gene)",
+                "How much weights change with no dopamine (0 = only reward teaches)",
+                Number,
+                vec![s("hebb mix", GREEN, |w| Some(w.mean_hebb_mix))],
+            ),
+            chart(
+                "Self-adjusting thresholds (gene)",
+                "Threshold raise per spike: busy neurons calm down (0 = off)",
+                Number,
+                vec![s("homeostasis", BLUE, |w| Some(w.mean_homeo_plus))],
+            ),
+            chart(
+                "Weight normalisation",
+                "Share of agents whose neurons compete for inputs",
+                Percent,
+                vec![s("normalised", VIOLET, |w| Some(w.norm_share))],
+            ),
+            chart(
+                "Childhood (gene)",
+                "Ticks a newborn stays put, looks around and learns before feeding",
+                Number,
+                vec![s("childhood", AMBER, |w| Some(w.mean_childhood))],
+            ),
+            chart(
+                "Children",
+                "Share of agents still in their childhood",
+                Percent,
+                vec![s("children", AMBER, |w| Some(w.childhood_share))],
+            ),
+            chart(
                 "Learning rate (gene)",
                 "How strongly dopamine changes synapses",
                 Number,
@@ -536,6 +572,21 @@ fn charts(tab: Tab) -> Vec<Chart> {
                     s("genes", VIOLET, |w| Some(w.mean_genes)),
                     dashed("neurons", PINK, |w| Some(w.mean_neurons)),
                 ],
+            ),
+            chart(
+                "Receptive fields",
+                "Hidden neurons fed by 2+ pixels; dashed: with light and dark inputs",
+                Percent,
+                vec![
+                    s("fed by the eye", BLUE, |w| Some(w.rf_share)),
+                    dashed("opponent", RED, |w| w.rf_opponent_share),
+                ],
+            ),
+            chart(
+                "Receptive field width",
+                "Spread of the eye positions feeding a hidden neuron (eye = 1)",
+                Number,
+                vec![s("width", BLUE, |w| w.rf_width)],
             ),
             chart(
                 "Tiled layers",
@@ -1930,8 +1981,69 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
         false,
     );
 
+    // Receptive fields: for hidden neurons fed by the retina, the weight
+    // each gets from every pixel (green = excitatory, red = inhibitory).
+    let mut top = card.y + card.h + u * 1.6;
+    let px = cfg.retina_pixels.max(1);
+    let mut fields: Vec<Option<Vec<f32>>> = vec![None; b.len()];
+    for &(neuron, input) in &b.sensor_neurons {
+        let Some((p, _)) = input_pixel(input as usize) else {
+            continue;
+        };
+        if p >= px {
+            continue;
+        }
+        let sign = if a.genome.types[b.ntype[neuron as usize] as usize].excitatory {
+            1.0
+        } else {
+            -1.0
+        };
+        for syn in &b.out[neuron as usize] {
+            let post = syn.post as usize;
+            if a.genome.types[b.ntype[post] as usize].role == Role::Hidden {
+                fields[post].get_or_insert_with(|| vec![0.0; px])[p] += sign * syn.w;
+            }
+        }
+    }
+    let mut rfs: Vec<Vec<f32>> = fields
+        .into_iter()
+        .flatten()
+        .filter(|f| f.iter().filter(|w| w.abs() > 1e-6).count() >= 2)
+        .collect();
+    rfs.sort_by(|x, y| {
+        let sx: f32 = x.iter().map(|w| w.abs()).sum();
+        let sy: f32 = y.iter().map(|w| w.abs()).sum();
+        sy.total_cmp(&sx)
+    });
+    rfs.truncate(8);
+    if !rfs.is_empty() {
+        let label = format!("Receptive fields · what {} hidden neurons see", rfs.len());
+        txt_c(&label, r.x + pad, top - u * 0.1, size * 0.85, DIM, false);
+        let cols = 4usize;
+        let gap = u * 0.4;
+        let cw = (r.w - 2.0 * pad - gap * (cols as f32 - 1.0)) / cols as f32;
+        let ch = u * 0.45;
+        let y0 = top + u * 0.4;
+        for (k, f) in rfs.iter().enumerate() {
+            let cx = r.x + pad + (k % cols) as f32 * (cw + gap);
+            let cy = y0 + (k / cols) as f32 * (ch + u * 0.3);
+            let m = f.iter().fold(1e-6f32, |m, w| m.max(w.abs()));
+            let pw = cw / px as f32;
+            for (p, w) in f.iter().enumerate() {
+                let v = w / m;
+                let c = if v >= 0.0 {
+                    mix(RAISED, GREEN, v)
+                } else {
+                    mix(RAISED, RED, -v)
+                };
+                draw_rectangle(cx + p as f32 * pw, cy, pw.max(1.0), ch, c);
+            }
+        }
+        let rows = rfs.len().div_ceil(cols) as f32;
+        top = y0 + rows * (ch + u * 0.3) + u * 0.5;
+    }
+
     // Network on the brain sheet.
-    let top = card.y + card.h + u * 1.6;
     let area = Rect::new(r.x + pad, top, r.w - 2.0 * pad, r.y + r.h - top - u * 1.9);
     if area.h < u * 3.0 {
         return;

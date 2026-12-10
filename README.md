@@ -56,6 +56,22 @@ The genome does not list synapses. It holds rules for growing a brain:
 - **Structural plasticity**: neurons that fire together and are close on the
   sheet grow new synapses (with a per-neuron budget, so the brain stays
   sparse); weak old synapses are pruned.
+- **Learning without reward**: a gene, `hebb_mix`, sets how much spike
+  timing changes weights with no dopamine at all:
+  Δw = learning rate × (hebb_mix + dopamine) × eligibility. At 0 only
+  meals teach; above 0 the brain also learns what goes with what while it
+  just looks around (Hebbian learning), the way eyes learn edges.
+- **Self-adjusting thresholds** (homeostasis): each spike raises a
+  neuron's threshold a little, and the extra fades (genes `homeo_plus`,
+  `homeo_tau`). Busy neurons calm down, quiet ones wake up, so Hebbian
+  learning does not run away.
+- **Weight normalisation** (gene `in_norm`, on or off): every structural
+  pass, each neuron's excitatory input weights are scaled to a fixed sum,
+  so inputs compete and neurons learn different things.
+- **Childhood** (gene `childhood`, in ticks): a newborn stays put and turns
+  slowly to look around; it cannot eat or breed, and still pays for its
+  brain. With learning on, it can learn what the world looks like before
+  it has to feed. Founders start without one; it evolves.
 - All learning parameters (learning rate, trace lengths, growth rate,
   pruning threshold…) are genes and evolve.
 - Speed: synapses are updated only when one of their two neurons spikes;
@@ -150,6 +166,17 @@ colours swapping every 2500 ticks).
   brains read only about 8 of the 48 pixels: at this level one bright pixel
   is enough, and every extra sensor costs energy.
 
+- **Learning without reward, homeostasis, childhood** (600k ticks per
+  step): level 7 gets better: ×6.2–×8.2 for seed 1 (which found no lineage
+  before) and ×5.2–×8.7 for seed 2. Both lineages kept weight
+  normalisation on (30% of founders have it); both lost self-adjusting
+  thresholds; childhood stays short (5–80 ticks). The Hebbian mix stays at
+  0.05–0.14 in seed 2's lineage but near 0 in seed 1's, so selection does
+  not clearly favour it yet. Level 9 (shape) does not move: ×1.2–×2.1 with
+  12 pixels, ×1.3–×2.2 with 48, and most level-9 brains wire sensors
+  straight to the wheels, without a hidden feature layer. Brightness to
+  shape is one step too big; it needs a ladder of smaller steps.
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
@@ -158,9 +185,9 @@ the simulation.
 | Page | Stats | Question it answers |
 |---|---|---|
 | Overview | population, edible meals vs a colour-blind eater, generation, energy, births/deaths/reseeds, founder lineages | Is evolution running, and do they pick the right colour? |
-| Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, learning/growth/mutation-rate genes | Do brains learn within a lifetime? |
+| Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, share of learning without reward, Hebbian mix, homeostasis and normalisation genes, childhood length and share of children, learning/growth/mutation-rate genes | Do brains learn within a lifetime, and from what? |
 | Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
-| Brains | genome length (genes vs neurons), tiled layers, neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
+| Brains | genome length (genes vs neurons), receptive fields (share of hidden neurons fed by the eye, their width, light-and-dark ones), tiled layers, neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
 | Eyes | level, sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
 
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
@@ -176,7 +203,9 @@ New properties of the simulation should come with their stats.
 - `crates/app`: viewer (macroquad) for Android, macOS, Windows, Linux. Tap an
   agent to see its brain fire and its family highlighted; the other tabs
   hold the graphs, one page per theme. The agent page shows what its retina
-  sees right now and which pixels its sensor neurons read. "World off" hides the world so the
+  sees right now, which pixels its sensor neurons read, and the receptive
+  fields of up to 8 hidden neurons (how much each pixel excites or inhibits
+  them). "World off" hides the world so the
   frame time goes to simulating (at Max speed the screen then refreshes
   about 10 times a second). Worlds saved before the retina are not resumed:
   the app starts a new one. The switch in the world's corner picks the

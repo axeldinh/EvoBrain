@@ -169,6 +169,29 @@ pub struct Genome {
     /// Max outgoing synapses per neuron (keeps the brain sparse).
     pub max_out: u16,
     pub w_max: f32,
+    /// Learning without dopamine: weight change = learning rate ×
+    /// (hebb_mix + dopamine) × eligibility. 0 = only dopamine teaches; above
+    /// 0, spike timing changes weights all the time (Hebbian learning), so
+    /// features can be learned between meals.
+    #[serde(default)]
+    pub hebb_mix: f32,
+    /// Self-adjusting thresholds (homeostasis): each spike raises the
+    /// neuron's threshold by this much, and the extra decays with
+    /// `homeo_tau` ticks. Busy neurons calm down, quiet ones wake up. 0 = off.
+    #[serde(default)]
+    pub homeo_plus: f32,
+    #[serde(default = "default_homeo_tau")]
+    pub homeo_tau: f32,
+    /// Weight normalisation: every structural pass, the excitatory input
+    /// weights of each neuron are scaled to sum to this. Neurons then compete
+    /// for inputs and learn different things. 0 = off.
+    #[serde(default)]
+    pub in_norm: f32,
+    /// Childhood, in ticks: a newborn stays put and looks around (it turns
+    /// slowly on the spot), cannot eat or breed, and pays for its brain.
+    /// Plasticity is on, so it can learn what the world looks like first.
+    #[serde(default)]
+    pub childhood: f32,
 
     // Life history.
     /// Energy level at which the agent splits off a child.
@@ -177,6 +200,10 @@ pub struct Genome {
     pub child_share: f32,
     /// Mutation step size; evolves too.
     pub mutation_rate: f32,
+}
+
+fn default_homeo_tau() -> f32 {
+    500.0
 }
 
 fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
@@ -232,6 +259,11 @@ impl Genome {
             prune_below: rng.range(0.01, 0.1),
             max_out: 12,
             w_max: 2.0,
+            hebb_mix: if rng.chance(0.5) { rng.range(0.0, 0.1) } else { 0.0 },
+            homeo_plus: if rng.chance(0.5) { rng.range(0.0, 0.1) } else { 0.0 },
+            homeo_tau: rng.range(100.0, 2000.0),
+            in_norm: if rng.chance(0.3) { rng.range(0.5, 3.0) } else { 0.0 },
+            childhood: 0.0,
             repro_energy: rng.range(140.0, 220.0),
             child_share: rng.range(0.3, 0.6),
             mutation_rate: 0.1,
@@ -402,6 +434,17 @@ impl Genome {
         nudge!(self.w_max, 0.5, 0.2, 5.0);
         nudge!(self.repro_energy, 30.0, 0.0, 10_000.0);
         nudge!(self.child_share, 0.1, 0.1, 0.9);
+        nudge!(self.hebb_mix, 0.05, 0.0, 1.0);
+        nudge!(self.homeo_plus, 0.03, 0.0, 0.5);
+        nudge!(self.homeo_tau, 300.0, 10.0, 5000.0);
+        nudge!(self.childhood, 150.0, 0.0, 3000.0);
+        if self.in_norm > 0.0 {
+            nudge!(self.in_norm, 0.5, 0.05, 10.0);
+        }
+        // Normalisation switches on or off now and then.
+        if rng.chance(0.005) {
+            self.in_norm = if self.in_norm > 0.0 { 0.0 } else { rng.range(0.5, 3.0) };
+        }
         if rng.chance(p) {
             let v = self.max_out as f32 + rng.normal() * s * 10.0;
             self.max_out = clamp(v.round(), 1.0, 64.0) as u16;
@@ -606,7 +649,13 @@ mod tests {
             let g = Genome::random(&mut Rng::new(seed), 24);
             assert!(g.total_neurons() <= 9 + N_MOTORS + 6, "seed {seed}");
         }
-        assert!(g.sensor_types() >= 4);
+        let sensor_neurons: usize = g
+            .types
+            .iter()
+            .filter(|t| t.is_sensor())
+            .map(|t| t.count as usize)
+            .sum();
+        assert!(sensor_neurons >= 4);
         assert!(g
             .rules
             .iter()

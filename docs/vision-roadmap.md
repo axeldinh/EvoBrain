@@ -310,6 +310,18 @@ pixel of a 48-pixel eye with one gene (test), but at level 7 evolution
 reads only about 8 pixels: wide, sharp vision will only spread where it
 pays (shape levels, M5).
 
+**M3 result (Dec 2026): mechanisms in, target not met.** Genes
+`hebb_mix`, `homeo_plus`/`homeo_tau`, `in_norm`, `childhood`, with tests;
+receptive-field stats and gallery. Level 7 improves (×6.2–×8.2 and
+×5.2–×8.7, two seeds; seed 1 had no lineage in M1). Both lineages keep
+normalisation and drop homeostasis; childhood stays short. `hebb_mix`
+stays > 0 in one lineage (0.05–0.14) but near 0 in the other: no clear
+selection for it yet. Level 9 (shape) is unchanged, ×1.2–×2.1 (12 px) and
+×1.3–×2.2 (48 px), with hidden layers mostly absent. Reading: Hebbian
+features only pay once a level needs them, and level 9 is too big a step
+from level 8 for evolution to find them. Next: a finer shape ladder (part
+of M5) before or alongside M4.
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 
