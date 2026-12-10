@@ -6,7 +6,12 @@
 //!                [--config cfg.json]
 //! evobrain config [--preset NAME]      print a config file to edit
 //! evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense
+//! evobrain report --load world.json [--out DIR]   files to share a run (summary.md, stats.csv, world.json)
+//!
+//! `--save` writes a save file with the stats history, the same format as
+//! the app's `world.json`; `--load` reads both those and older bare worlds.
 
+use evobrain_core::report;
 use evobrain_core::stats::Window;
 use evobrain_core::{Config, World};
 use std::fs;
@@ -27,6 +32,7 @@ fn main() {
         "bench" => bench(&args),
         "probe" => probe(&args),
         "watch" => watch(&args),
+        "report" => report_cmd(&args),
         "config" => {
             let preset = arg(&args, "--preset").unwrap_or_else(|| "forage".into());
             let cfg =
@@ -41,7 +47,8 @@ fn main() {
                  evobrain config [--preset NAME]   print an editable config\n\
                  evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense synapse updates\n\
                  evobrain probe --load FILE [--level N] [--set key=json]... [--ticks N]   test a frozen population in a changed world\n\
-                 evobrain watch --load FILE --images DIR [--agent ID] [--ticks N] [--loops N] [--csv FILE] [--strip FILE.png] [--no-adapt]   a saved brain watches images"
+                 evobrain watch --load FILE --images DIR [--agent ID] [--ticks N] [--loops N] [--csv FILE] [--strip FILE.png] [--no-adapt]   a saved brain watches images\n\
+                 evobrain report --load FILE [--out DIR]   write summary.md, stats.csv and world.json to share a run (e.g. with Claude)"
             );
         }
     }
@@ -49,6 +56,36 @@ fn main() {
 
 fn serde_json_pretty(cfg: &Config) -> String {
     cfg.to_json_pretty()
+}
+
+/// A save file from the app or `run --save`, or an older bare world.
+fn load(path: &str) -> (World, Vec<Window>) {
+    let s = fs::read_to_string(path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    report::load_any(&s).unwrap_or_else(|e| die(&format!("{path}: {e}")))
+}
+
+/// Writes summary.md, stats.csv and world.json for a saved run into a
+/// folder named after it (inside `--out`, default the current folder).
+fn report_cmd(args: &[String]) {
+    let path = arg(args, "--load").unwrap_or_else(|| die("report needs --load FILE"));
+    let (world, history) = load(&path);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let r = report::build(&world, &history, "CLI", now);
+    let dir = std::path::Path::new(&arg(args, "--out").unwrap_or_else(|| ".".into())).join(&r.name);
+    fs::create_dir_all(&dir).unwrap_or_else(|e| die(&format!("{}: {e}", dir.display())));
+    for (file, text) in [
+        ("summary.md", &r.summary),
+        ("stats.csv", &r.stats_csv),
+        ("world.json", &r.world_json),
+    ] {
+        fs::write(dir.join(file), text).unwrap_or_else(|e| die(&format!("{file}: {e}")));
+    }
+    println!("{}", dir.display());
+    eprintln!(
+        "Attach the three files to a Claude chat (summary.md alone is enough for a quick look)."
+    );
 }
 
 fn die(msg: &str) -> ! {
@@ -67,9 +104,11 @@ fn run(args: &[String]) {
         .map(|s| s.parse().unwrap_or_else(|_| die("bad every")))
         .unwrap_or(1000);
 
+    let mut history: Vec<Window> = Vec::new();
     let mut world = if let Some(path) = arg(args, "--load") {
-        let s = fs::read_to_string(&path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
-        World::from_json(&s).unwrap_or_else(|e| die(&format!("{path}: {e}")))
+        let (w, h) = load(&path);
+        history = h;
+        w
     } else {
         let cfg = if let Some(path) = arg(args, "--config") {
             let s = fs::read_to_string(&path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
@@ -155,15 +194,18 @@ fn run(args: &[String]) {
             if let Some(f) = csv.as_mut() {
                 writeln!(f, "{}", w.csv_row()).unwrap();
             }
+            history.push(w);
             if let Some(p) = &save {
                 if world.tick % (every * 20) == 0 {
-                    fs::write(p, world.to_json()).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+                    fs::write(p, report::save_json(&world, &history))
+                        .unwrap_or_else(|e| die(&format!("{p}: {e}")));
                 }
             }
         }
     }
     if let Some(p) = &save {
-        fs::write(p, world.to_json()).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        fs::write(p, report::save_json(&world, &history))
+            .unwrap_or_else(|e| die(&format!("{p}: {e}")));
     }
     eprintln!(
         "done: {} ticks in {:.1}s",
@@ -243,8 +285,7 @@ fn bench(args: &[String]) {
 /// only: nothing is selected. Prints the meals and the selectivity.
 fn probe(args: &[String]) {
     let path = arg(args, "--load").unwrap_or_else(|| die("probe needs --load FILE"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
-    let mut world = World::from_json(&text).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    let mut world = load(&path).0;
     if let Some(l) = arg(args, "--level") {
         world.set_level(l.parse().unwrap_or_else(|_| die("bad level")));
     }
@@ -314,8 +355,7 @@ fn probe(args: &[String]) {
 fn watch(args: &[String]) {
     use evobrain_core::camera::{Frame, Watcher};
     let path = arg(args, "--load").unwrap_or_else(|| die("watch needs --load FILE"));
-    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
-    let world = World::from_json(&text).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    let world = load(&path).0;
     let dir = arg(args, "--images").unwrap_or_else(|| die("watch needs --images DIR"));
     let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
         .unwrap_or_else(|e| die(&format!("{dir}: {e}")))

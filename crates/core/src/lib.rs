@@ -8,11 +8,13 @@
 //! * [`config`]: the environmental levers (the only thing we design).
 //! * [`stats`]: read-only measurements.
 //! * [`camera`]: a brain from the arena watching real images.
+//! * [`report`]: experiment reports to share a run (summary, stats, save).
 
 pub mod brain;
 pub mod camera;
 pub mod config;
 pub mod genome;
+pub mod report;
 pub mod rng;
 pub mod stats;
 pub mod world;
