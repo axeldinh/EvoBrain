@@ -50,6 +50,22 @@ pub struct Config {
     /// background. For probes: which part of the eye does a brain need?
     #[serde(default)]
     pub blind_pixels: Vec<u16>,
+    /// Photos (see `photo`): kind A and kind B items show these photos
+    /// (built-in names or custom photos) instead of their colours and spot.
+    #[serde(default)]
+    pub photo_a: Option<String>,
+    #[serde(default)]
+    pub photo_b: Option<String>,
+    /// How much of an item with a photo is the photo (1) rather than its
+    /// colours and spot (0): blends one into the other in small steps.
+    #[serde(default = "one_f32")]
+    pub photo_mix: f32,
+    /// A 360° photo all around instead of the plain background.
+    #[serde(default)]
+    pub panorama: Option<String>,
+    /// The world's own photos (e.g. added with `evobrain run --photo-a`).
+    #[serde(default)]
+    pub custom_photos: Vec<crate::photo::Photo>,
     /// Colour of empty space on the retina, and per-pixel noise on top.
     pub background: [f32; 3],
     /// Greyscale eyes: every pixel shows its brightness (luminance) on all
@@ -133,6 +149,11 @@ impl Default for Config {
             core_darkness: 0.25,
             core_a: None,
             blind_pixels: Vec::new(),
+            photo_a: None,
+            photo_b: None,
+            photo_mix: 1.0,
+            panorama: None,
+            custom_photos: Vec::new(),
             background: [0.05, 0.05, 0.08],
             greyscale: false,
             fade_to_background: false,
@@ -171,7 +192,7 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 20;
+pub const MAX_LEVEL: u8 = 26;
 
 /// First level of the greyscale path (towards camera images).
 pub const FIRST_GREY_LEVEL: u8 = 7;
@@ -222,15 +243,37 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
         ),
         18 => ("Dim rim", "The plain kind's rim dims"),
         19 => ("Dark rim", "Its rim darkens: nearly as dark as the spot"),
-        _ => (
+        20 => (
             "Inside out",
             "Same greys: one kind dark-bright-dark, the other bright-dark-bright",
+        ),
+        21 => (
+            "Photo hints",
+            "Level 20's patterns with a quarter of a photo in them",
+        ),
+        22 => (
+            "Half photos",
+            "Half pattern, half photo: a cat and a coffee cup",
+        ),
+        23 => ("Mostly photos", "Three quarters photo"),
+        24 => ("Photos", "Real photos: a cat and a coffee cup"),
+        25 => (
+            "Same-grey photos",
+            "The cup with exactly the cat's greys: only the picture tells",
+        ),
+        _ => (
+            "Photos on bricks",
+            "Same-grey photos in front of a brick wall all around",
         ),
     }
 }
 
 fn one_row() -> usize {
     1
+}
+
+fn one_f32() -> f32 {
+    1.0
 }
 
 impl Config {
@@ -254,12 +297,17 @@ impl Config {
         self.core_width = d.core_width;
         self.core_darkness = d.core_darkness;
         self.core_a = d.core_a;
+        self.photo_a = d.photo_a.clone();
+        self.photo_b = d.photo_b.clone();
+        self.photo_mix = d.photo_mix;
+        self.panorama = d.panorama.clone();
         self.item_radius = d.item_radius;
         self.retina_noise = d.retina_noise;
         self.rock_count = d.rock_count;
         self.flip_period = d.flip_period;
         self.background = d.background;
         self.poison_energy = d.poison_energy;
+        self.food_regrowth = d.food_regrowth;
         self.food_speed = d.food_speed;
         self.neuron_cost = d.neuron_cost;
         self.synapse_cost = d.synapse_cost;
@@ -331,6 +379,10 @@ impl Config {
                 // Rim brightness that gives the spotted kind the plain kind's
                 // average grey.
                 let same_average = PLAIN / (1.0 - width * (1.0 - dark));
+                if level >= 21 {
+                    self.apply_photo_level(level);
+                    return;
+                }
                 if level >= 17 {
                     self.apply_inside_out_level(level);
                     return;
@@ -389,6 +441,39 @@ impl Config {
         self.core_width = 0.5;
         self.core_darkness = DARK;
         self.item_radius = 6.0;
+    }
+
+    /// Levels 21–26: real photos (see `photo`). Kind A is the cat, kind B
+    /// the cup. They start as level 20's patterns with a quarter of the
+    /// photo blended in (21), then half (22), three quarters (23), all photo
+    /// (24); then the cup with exactly the cat's greys (25), then in front
+    /// of a brick-wall panorama (26). Big still items and cheap brains, as
+    /// on the other shape levels; milder poison and more food (see below).
+    fn apply_photo_level(&mut self, level: u8) {
+        self.apply_inside_out_level(20);
+        // Gentler than levels 9–20: at chance, a lineage breaks even
+        // (poison 45 vs food 50) instead of starving, so it survives the
+        // steps long enough to adapt; and food grows twice as fast, for
+        // bigger, sturdier populations.
+        self.poison_energy = -45.0;
+        self.food_regrowth = 2.0 * Config::default().food_regrowth;
+        self.photo_a = Some("cat".into());
+        self.photo_b = Some(if level <= 24 { "cup" } else { "cup_cat_greys" }.into());
+        self.photo_mix = match level {
+            21 => 0.25,
+            22 => 0.5,
+            23 => 0.75,
+            _ => 1.0,
+        };
+        self.panorama = (level >= 26).then(|| "bricks".into());
+    }
+
+    /// A photo by name: the world's own first, then the built-in ones.
+    pub fn photo(&self, name: &str) -> Option<&crate::photo::Photo> {
+        self.custom_photos
+            .iter()
+            .find(|p| p.name == name)
+            .or_else(|| crate::photo::builtin(name))
     }
 
     pub fn at_level(level: u8) -> Self {

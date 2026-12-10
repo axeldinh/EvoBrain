@@ -6,6 +6,7 @@
 use crate::brain::Brain;
 use crate::config::Config;
 use crate::genome::{n_inputs, Eye, Genome, N_BODY};
+use crate::photo::Photo;
 use crate::rng::Rng;
 use crate::stats::{Stats, Window};
 use serde::{Deserialize, Serialize};
@@ -70,7 +71,8 @@ pub fn core_colour(cfg: &Config, f: &Food) -> Option<[f32; 3]> {
 
 /// How much a single pixel still tells the two kinds apart: the largest
 /// gap between them in their brightest, darkest or average grey (from the
-/// config, without jitter; 0 = only the arrangement of greys differs).
+/// config, without jitter; photos: inside their disc; 0 = only the
+/// arrangement of greys differs).
 pub fn one_pixel_cue(cfg: &Config) -> f32 {
     let lum = crate::world::luminance;
     let kind = |rim: [f32; 3], core: Option<[f32; 3]>| {
@@ -79,12 +81,30 @@ pub fn one_pixel_cue(cfg: &Config) -> f32 {
         let w = if core.is_some() { cfg.core_width } else { 0.0 };
         (r.max(c), r.min(c), r * (1.0 - w) + c * w)
     };
-    let a = kind(cfg.colour_a, cfg.core_a);
-    let b = kind(
+    let photo = |name: &Option<String>| name.as_deref().and_then(|n| cfg.photo(n));
+    // A blend of photo and pattern: its greys, roughly (photo share m).
+    let m = cfg.photo_mix.clamp(0.0, 1.0);
+    let blend = |p: (f32, f32, f32), q: (f32, f32, f32)| {
+        (
+            p.0 * m + q.0 * (1.0 - m),
+            p.1 * m + q.1 * (1.0 - m),
+            p.2 * m + q.2 * (1.0 - m),
+        )
+    };
+    let pat_a = kind(cfg.colour_a, cfg.core_a);
+    let pat_b = kind(
         cfg.colour_b,
         cfg.banded_b
             .then(|| cfg.colour_b.map(|x| x * cfg.core_darkness)),
     );
+    let a = match photo(&cfg.photo_a) {
+        Some(p) => blend(p.disc_greys(), pat_a),
+        None => pat_a,
+    };
+    let b = match photo(&cfg.photo_b) {
+        Some(p) => blend(p.disc_greys(), pat_b),
+        None => pat_b,
+    };
     (a.0 - b.0)
         .abs()
         .max((a.1 - b.1).abs())
@@ -656,7 +676,9 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
 /// green, blue each. Every item is a disc: near ones look big and bright,
 /// far ones small and dim, and a near one hides what is behind it.
 /// The retina: one ray per column (×`SUB_RAYS`), as in a 1D eye; each ray
-/// keeps its nearest item. Items are round discs facing the eye, centred
+/// keeps its nearest item. An item with a photo (`photo_a`, `photo_b`)
+/// shows it through the same disc; a panorama replaces the plain
+/// background, fixed to the world (it turns as the agent turns). Items are round discs facing the eye, centred
 /// at eye height; rows above and below the middle one are filled from the
 /// same hit (a pixel shows the item if it falls inside the disc, its spot
 /// if inside the spot's disc, else the background). Square pixels: each
@@ -681,46 +703,55 @@ fn render_retina(
     let bg = cfg.background;
     let mut depth = [f32::INFINITY; MAX_RAYS];
     // Nearest hit per ray: (u = angle from the item's centre / its angular
-    // radius, angular radius, rim colour, spot colour), already faded.
-    let mut hit: [Option<(f32, f32, [f32; 3], Option<[f32; 3]>)>; MAX_RAYS] = [None; MAX_RAYS];
+    // radius, angular radius, rim colour, spot colour, photo, brightness),
+    // colours already faded.
+    // (The photo is the item's kind: 0 = A, 1 = B, if that kind has one.)
+    type Hit = (f32, f32, [f32; 3], Option<[f32; 3]>, Option<u8>, f32);
+    let mut hit: [Option<Hit>; MAX_RAYS] = [None; MAX_RAYS];
+    let photos: [Option<&Photo>; 2] = [
+        cfg.photo_a.as_deref().and_then(|n| cfg.photo(n)),
+        cfg.photo_b.as_deref().and_then(|n| cfg.photo(n)),
+    ];
+    let panorama = cfg.panorama.as_deref().and_then(|n| cfg.photo(n));
 
     // Ray k looks at angle half - (k + 0.5) * step: k = 0 is the far left.
-    let mut draw = |ox: f32, oy: f32, r: f32, colour: [f32; 3], core: Option<[f32; 3]>| {
-        let dx = wrap_delta(ox - x, cfg.width);
-        let dy = wrap_delta(oy - y, cfg.height);
-        let d = (dx * dx + dy * dy).sqrt();
-        if d > range || d < 1e-3 {
-            return;
-        }
-        let w = if r >= d { PI / 2.0 } else { (r / d).asin() };
-        let rel = angle_diff(dy.atan2(dx) - heading);
-        if rel - w > half || rel + w < -half {
-            return;
-        }
-        let k1f = (half - (rel - w)) / step - 0.5;
-        if k1f < 0.0 {
-            return;
-        }
-        let k0 = ((half - (rel + w)) / step - 0.5).ceil().max(0.0) as usize;
-        let k1 = (k1f.floor() as usize).min(n - 1);
-        let bright = 1.0 - 0.6 * d / range;
-        let fade = |c: [f32; 3]| -> [f32; 3] {
-            if cfg.fade_to_background {
-                std::array::from_fn(|i| bg[i] + (c[i] - bg[i]) * bright)
-            } else {
-                c.map(|x| x * bright)
+    let mut draw =
+        |ox: f32, oy: f32, r: f32, colour: [f32; 3], core: Option<[f32; 3]>, photo: Option<u8>| {
+            let dx = wrap_delta(ox - x, cfg.width);
+            let dy = wrap_delta(oy - y, cfg.height);
+            let d = (dx * dx + dy * dy).sqrt();
+            if d > range || d < 1e-3 {
+                return;
+            }
+            let w = if r >= d { PI / 2.0 } else { (r / d).asin() };
+            let rel = angle_diff(dy.atan2(dx) - heading);
+            if rel - w > half || rel + w < -half {
+                return;
+            }
+            let k1f = (half - (rel - w)) / step - 0.5;
+            if k1f < 0.0 {
+                return;
+            }
+            let k0 = ((half - (rel + w)) / step - 0.5).ceil().max(0.0) as usize;
+            let k1 = (k1f.floor() as usize).min(n - 1);
+            let bright = 1.0 - 0.6 * d / range;
+            let fade = |c: [f32; 3]| -> [f32; 3] {
+                if cfg.fade_to_background {
+                    std::array::from_fn(|i| bg[i] + (c[i] - bg[i]) * bright)
+                } else {
+                    c.map(|x| x * bright)
+                }
+            };
+            let (rim, spot) = (fade(colour), core.map(fade));
+            for k in k0..=k1 {
+                if d >= depth[k] {
+                    continue;
+                }
+                depth[k] = d;
+                let theta = half - (k as f32 + 0.5) * step;
+                hit[k] = Some(((theta - rel) / w, w, rim, spot, photo, bright));
             }
         };
-        let (rim, spot) = (fade(colour), core.map(fade));
-        for k in k0..=k1 {
-            if d >= depth[k] {
-                continue;
-            }
-            depth[k] = d;
-            let theta = half - (k as f32 + 0.5) * step;
-            hit[k] = Some(((theta - rel) / w, w, rim, spot));
-        }
-    };
     let reach = range + cfg.rock_radius.max(cfg.item_radius);
     scene.food_grid.around(x, y, reach, |i| {
         let f = &scene.food[i as usize];
@@ -730,31 +761,78 @@ fn render_retina(
             cfg.item_radius,
             food_colour(cfg, f),
             core_colour(cfg, f),
+            photos[f.kind.min(1) as usize].map(|_| f.kind.min(1)),
         );
     });
     scene.rock_grid.around(x, y, reach, |i| {
         let r = &scene.rocks[i as usize];
-        draw(r.x, r.y, cfg.rock_radius, rock_colour(cfg, r), None);
+        draw(r.x, r.y, cfg.rock_radius, rock_colour(cfg, r), None, None);
     });
     let pix_angle = 2.0 * half / px as f32;
     let cw2 = cfg.core_width * cfg.core_width;
+    let fade = |g: f32, bright: f32| -> [f32; 3] {
+        let c = [g; 3];
+        if cfg.fade_to_background {
+            std::array::from_fn(|i| bg[i] + (c[i] - bg[i]) * bright)
+        } else {
+            c.map(|x| x * bright)
+        }
+    };
     for row in 0..eye.rows {
         let phi = (eye.mid() as f32 - row as f32) * pix_angle;
         for p in 0..px {
             let mut sum = [0.0f32; 3];
             for k in p * SUB_RAYS..(p + 1) * SUB_RAYS {
+                // Background: plain, or the panorama in this direction (one
+                // panorama pixel per degree across, square pixels up).
+                let back = match panorama {
+                    Some(pano) => {
+                        let theta = half - (k as f32 + 0.5) * step;
+                        let az = (heading + theta).rem_euclid(TAU) / TAU;
+                        let span = TAU * pano.height as f32 / pano.width as f32;
+                        [pano.sample(1.0 - az, 0.5 - phi / span); 3]
+                    }
+                    None => bg,
+                };
                 let c = match hit[k] {
+                    // Photos: the picture through the disc, blended with
+                    // the item's own colours and spot (`photo_mix`).
+                    Some((u, w, rim, spot, Some(kind), bright)) => {
+                        let middle = row == eye.mid();
+                        let v = if middle { 0.0 } else { phi / w };
+                        let r2 = u * u + v * v;
+                        match photos[kind as usize] {
+                            Some(_) if !middle && r2 > 1.0 => back,
+                            Some(photo) => {
+                                // u grows to the left: mirror it so the
+                                // photo is seen the right way round.
+                                let ph = fade(photo.disc_sample(-u, v), bright);
+                                let in_spot = if middle {
+                                    u.abs() < cfg.core_width
+                                } else {
+                                    r2 < cw2
+                                };
+                                let pat = match spot {
+                                    Some(sc) if in_spot => sc,
+                                    _ => rim,
+                                };
+                                let m = cfg.photo_mix.clamp(0.0, 1.0);
+                                std::array::from_fn(|i| pat[i] * (1.0 - m) + ph[i] * m)
+                            }
+                            None => back,
+                        }
+                    }
                     // The middle row: exactly the 1D eye (every ray that
                     // hits shows the item; the spot by angle alone).
-                    Some((u, _, rim, spot)) if row == eye.mid() => match spot {
+                    Some((u, _, rim, spot, None, _)) if row == eye.mid() => match spot {
                         Some(sc) if u.abs() < cfg.core_width => sc,
                         _ => rim,
                     },
-                    Some((u, w, rim, spot)) => {
+                    Some((u, w, rim, spot, None, _)) => {
                         let v = phi / w;
                         let r2 = u * u + v * v;
                         if r2 > 1.0 {
-                            bg
+                            back
                         } else {
                             match spot {
                                 Some(sc) if r2 < cw2 => sc,
@@ -762,7 +840,7 @@ fn render_retina(
                             }
                         }
                     }
-                    None => bg,
+                    None => back,
                 };
                 for i in 0..3 {
                     sum[i] += c[i];
@@ -1073,6 +1151,59 @@ mod tests {
         // A near item fills the rows above and below; a far one does not.
         assert!((at(&near, mid, 0) - 0.5).abs() > 0.1 && (at(&near, mid, 2) - 0.5).abs() > 0.1);
         assert!((at(&far, mid, 0) - 0.5).abs() < 1e-6 && (at(&far, mid, 1) - 0.5).abs() > 0.05);
+    }
+
+    #[test]
+    fn photo_levels_show_photos_and_a_panorama() {
+        let mut cfg = Config::at_level(24);
+        cfg.retina_noise = 0.0;
+        let cat = look(&cfg, vec![item(108.0, 100.0, 0)], vec![]);
+        let cup = look(&cfg, vec![item(108.0, 100.0, 1)], vec![]);
+        let mid = cfg.retina_pixels / 2;
+        let row =
+            |s: &[f32]| -> Vec<f32> { (mid - 3..mid + 3).map(|p| s[N_BODY + p * 3]).collect() };
+        let (c, k) = (row(&cat), row(&cup));
+        assert!(
+            c.iter().any(|v| (v - c[0]).abs() > 0.02),
+            "a photo is not flat: {c:?}"
+        );
+        assert!(
+            c.iter().zip(&k).any(|(a, b)| (a - b).abs() > 0.05),
+            "cat vs cup"
+        );
+        // One-pixel cue: the raw photos differ, the same-grey ones do not.
+        assert!(one_pixel_cue(&Config::at_level(24)) > 0.02);
+        assert!(one_pixel_cue(&Config::at_level(25)) < 1e-6);
+        // The ladder: a level-20 pattern turns into the photo step by step.
+        let mut prev = Config::at_level(20);
+        prev.retina_noise = 0.0;
+        prev.colour_jitter = 0.0;
+        let mut last = look(&prev, vec![item(108.0, 100.0, 0)], vec![]);
+        let mut gaps = Vec::new();
+        for level in 21..=24 {
+            let mut c = Config::at_level(level);
+            c.retina_noise = 0.0;
+            c.colour_jitter = 0.0;
+            let s = look(&c, vec![item(108.0, 100.0, 0)], vec![]);
+            gaps.push(s.iter().zip(&last).map(|(a, b)| (a - b).abs()).sum::<f32>());
+            last = s;
+        }
+        let first = gaps[0];
+        assert!(
+            first > 0.0 && gaps.iter().all(|g| (g - first).abs() < first * 0.2),
+            "{gaps:?}"
+        );
+        // Panorama: with nothing in sight the eye sees bricks.
+        let mut cfg = Config::at_level(26);
+        cfg.retina_noise = 0.0;
+        let empty = look(&cfg, vec![item(300.0, 300.0, 0)], vec![]);
+        let px: Vec<f32> = (0..cfg.retina_pixels)
+            .map(|p| empty[N_BODY + p * 3])
+            .collect();
+        assert!(
+            px.iter().any(|v| (v - px[0]).abs() > 0.02),
+            "bricks: {px:?}"
+        );
     }
 
     #[test]
