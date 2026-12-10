@@ -285,6 +285,15 @@ are switched on.
 | **M8** | **Photos:** cut-out photos as items, then a panorama background | IoU and accuracy per object kind; probe IoU on held-out photos | probe IoU ≥ 0.4 on held-out photos |
 | **M9** | **Live camera:** crop body, tap-dopamine, continued learning, phone camera | taps until lock-on, IoU on evaluation clips, accuracy over a session | after a short session of taps, it keeps outlining a hand-held object in front of a plain wall |
 
+**M0 result (Dec 2026).** Lazy synapse updates give the same weights and
+spikes as the old update (test `lazy_matches_dense`), and level 1 behaves
+as before (selectivity ×3.6–×5.2 vs ×4.0–×5.5, 3 seeds, 600k ticks). On a
+brain of about 2,300 neurons (`evobrain bench`), against the old code:
+×3.5 at 1.7% of neurons firing per tick, ×2.2 at 5.5%. That is below the
+×5 target: synapse work drops about 7×, but about half of the remaining
+time is the per-neuron loop (mostly noise). Speeding that up is the next
+lever if big brains are too slow.
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 
