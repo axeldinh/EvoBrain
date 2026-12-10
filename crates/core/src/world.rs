@@ -366,6 +366,9 @@ impl World {
             if dead {
                 stats.window.deaths += 1;
                 stats.window.lifespan_sum += a.age as u64;
+                if a.children > 0 {
+                    stats.window.deaths_with_children += 1;
+                }
                 if a.age >= cfg.max_age {
                     stats.window.old_age_deaths += 1;
                 }

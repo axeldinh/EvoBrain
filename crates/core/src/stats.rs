@@ -13,6 +13,9 @@ pub struct Counters {
     pub deaths: u64,
     pub old_age_deaths: u64,
     pub lifespan_sum: u64,
+    /// Deaths of agents that had at least one child.
+    #[serde(default)]
+    pub deaths_with_children: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -53,14 +56,18 @@ pub struct Window {
     pub mean_growth_rate: f32,
     pub mean_mutation_rate: f32,
     pub mean_energy: f32,
+    /// Share of the agents that died in this window that had at least one
+    /// child: how many managed to pass on their genes.
+    #[serde(default)]
+    pub reproduced_share: f32,
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{:.4}",
             self.tick,
             self.population,
             self.good_colour,
@@ -83,6 +90,7 @@ impl Window {
             self.mean_growth_rate,
             self.mean_mutation_rate,
             self.mean_energy,
+            self.reproduced_share,
         )
     }
 }
@@ -134,6 +142,11 @@ impl Stats {
             mean_growth_rate: mean(&|a| a.genome.growth_rate),
             mean_mutation_rate: mean(&|a| a.genome.mutation_rate),
             mean_energy: mean(&|a| a.energy),
+            reproduced_share: if c.deaths > 0 {
+                c.deaths_with_children as f32 / c.deaths as f32
+            } else {
+                0.0
+            },
         };
         self.reseeds_at_last_window = self.reseeds;
         w

@@ -81,8 +81,18 @@ fn run(args: &[String]) {
     let save = arg(args, "--save");
 
     println!(
-        "{:>9} {:>5} {:>6} {:>7} {:>6} {:>7} {:>7} {:>6} {:>6} {:>8}",
-        "tick", "pop", "acc", "blind", "gen", "neurons", "syn", "types", "reseed", "ticks/s"
+        "{:>9} {:>5} {:>6} {:>7} {:>6} {:>6} {:>7} {:>7} {:>6} {:>6} {:>8}",
+        "tick",
+        "pop",
+        "acc",
+        "blind",
+        "bred",
+        "gen",
+        "neurons",
+        "syn",
+        "types",
+        "reseed",
+        "ticks/s"
     );
     let t0 = Instant::now();
     let mut last = Instant::now();
@@ -94,11 +104,12 @@ fn run(args: &[String]) {
             let tps = every as f64 / last.elapsed().as_secs_f64();
             last = Instant::now();
             println!(
-                "{:>9} {:>5} {:>6.2} {:>7.2} {:>6.1} {:>7.1} {:>7.1} {:>6.2} {:>6} {:>8.0}",
+                "{:>9} {:>5} {:>6.2} {:>7.2} {:>6.2} {:>6.1} {:>7.1} {:>7.1} {:>6.2} {:>6} {:>8.0}",
                 w.tick,
                 w.population,
                 w.accuracy,
                 w.edible_share,
+                w.reproduced_share,
                 w.mean_generation,
                 w.mean_neurons,
                 w.mean_synapses,

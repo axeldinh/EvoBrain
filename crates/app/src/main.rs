@@ -476,7 +476,7 @@ fn draw_graphs(app: &App, r: Rect, u: f32) {
         );
         return;
     }
-    let series: [(&str, Vec<f32>, Option<f32>, Color); 6] = [
+    let series: [(&str, Vec<f32>, Option<f32>, Color); 7] = [
         (
             "Population",
             h.iter().map(|w| w.population as f32).collect(),
@@ -494,6 +494,12 @@ fn draw_graphs(app: &App, r: Rect, u: f32) {
             h.iter().map(|w| w.edible_share).collect(),
             None,
             DIM,
+        ),
+        (
+            "Dead that had a child",
+            h.iter().map(|w| w.reproduced_share).collect(),
+            None,
+            YELLOW,
         ),
         (
             "Mean neurons",
@@ -527,7 +533,10 @@ fn draw_graphs(app: &App, r: Rect, u: f32) {
             gw,
             gh,
         );
-        let (lo, hi) = if name.starts_with("Good meals") || name.starts_with("Colour-blind") {
+        let (lo, hi) = if name.starts_with("Good meals")
+            || name.starts_with("Colour-blind")
+            || name.starts_with("Dead that")
+        {
             (0.0, 1.0)
         } else {
             let lo = vals.iter().cloned().fold(f32::MAX, f32::min).min(0.0);
