@@ -46,6 +46,10 @@ pub struct Config {
     /// in a different order.
     #[serde(default)]
     pub core_a: Option<[f32; 3]>,
+    /// Eye patch: these retina pixels (0 = far left) always show the empty
+    /// background. For probes: which part of the eye does a brain need?
+    #[serde(default)]
+    pub blind_pixels: Vec<u16>,
     /// Colour of empty space on the retina, and per-pixel noise on top.
     pub background: [f32; 3],
     /// Greyscale eyes: every pixel shows its brightness (luminance) on all
@@ -123,6 +127,7 @@ impl Default for Config {
             core_width: 1.0 / 3.0,
             core_darkness: 0.25,
             core_a: None,
+            blind_pixels: Vec::new(),
             background: [0.05, 0.05, 0.08],
             greyscale: false,
             fade_to_background: false,
