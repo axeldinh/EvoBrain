@@ -351,6 +351,17 @@ avoid dark pixels. A one-pixel reflex again. Next shape step: two kinds
 with the same pixel values in a different order (bright rim + dark middle
 vs dark rim + bright middle), so no single pixel tells them apart.
 
+**Inside out (Dec 2026): first shape discrimination.** Levels 17–20 move
+the plain kind towards the spotted kind inside out; at 20 both show the
+same greys in equal shares (one-pixel cue 0). Lineage B: ×3.1–×6.2 (17),
+×3.8–×5.8 (18), ×2.8–×3.8 (19), ×2.7–×3.7 (20), 185–205 neurons, all 12
+pixels. Frozen probes at 20: ×3.3 as is, ×0.80–×1.01 with identical
+kinds, ×0.24 with the patterns swapped: the arrangement drives the
+choice. Open: neighbouring-pixel comparison or fixation plus the middle
+pixel (active vision). Receptive-field stats still show few hidden
+neurons fed by the eye, so it is probably sheets wired to the wheels
+plus steering.
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

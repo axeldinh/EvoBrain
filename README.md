@@ -117,12 +117,16 @@ world behaves; they never tell an agent what to do.
 | 14 Same average | same average grey: only the pattern tells | several pixels: bright sides, dark middle |
 | 15 Same average, smaller | smaller items: the spot is seen from closer | the same, from closer |
 | 16 Same average, small | small items: the spot is seen up close only | the same, up close |
+| 17 Lit middle | the plain kind gets a bright middle; the spotted kind keeps its dark one | the darkest pixel still works |
+| 18 Dim rim | the plain kind's rim dims | the darkest pixel barely works |
+| 19 Dark rim | its rim nearly as dark as the spot | hardly any single pixel works |
+| 20 Inside out | same greys in equal shares: one kind dark–bright–dark, the other bright–dark–bright | only the arrangement: several pixels |
 
-On levels 9–16 food stays still (time to look before eating), poison costs
+On levels 9–20 food stays still (time to look before eating), poison costs
 60 energy instead of 25, and neurons, synapses and spikes cost a quarter
 of the usual: looking carefully has to pay.
 
-Levels 7–16 start the path towards camera images
+Levels 7–20 start the path towards camera images
 ([docs/vision-roadmap.md](docs/vision-roadmap.md)). The eyes see in
 greyscale: every pixel shows its brightness on all three channels, so
 existing sensors keep working whichever channel they read. Far items fade
@@ -145,7 +149,7 @@ All in `Config` (`evobrain config` prints an editable file):
 | Neuron/synapse/spike costs | Small, efficient brains unless intelligence pays |
 | Food regrowth | Competition, carrying capacity |
 
-Presets: `level1` … `level16`, `forage` (= level 1) and `learn` (level 1
+Presets: `level1` … `level20`, `forage` (= level 1) and `learn` (level 1
 colours swapping every 2500 ticks).
 
 ## What happens (first runs, retina)
@@ -226,6 +230,16 @@ colours swapping every 2500 ticks).
   sight). A true pattern level needs both kinds to show the same pixel
   values in a different order.
 
+- **Inside out: shape at last** (lineage B from level 14, 800k ticks per
+  level): level 17 ×3.1–×6.2, 18 ×3.8–×5.8, 19 ×2.8–×3.8, and **20, same
+  greys in a different order: ×2.7–×3.7**, with brains of 185–205 neurons
+  reading all 12 pixels. Probes on the frozen level-20 population: ×3.3 as
+  is, ×0.80–×1.01 when both kinds are made identical, and **×0.24 when the
+  two patterns are swapped** (they then pick the poison). No single pixel
+  tells the kinds apart, so they read the arrangement of greys. How is
+  open: comparing neighbouring pixels, or steering straight at an item
+  and checking its middle pixel (looking with the body).
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
@@ -237,7 +251,7 @@ the simulation.
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, share of learning without reward, Hebbian mix, homeostasis and normalisation genes, childhood length and share of children, learning/growth/mutation-rate genes | Do brains learn within a lifetime, and from what? |
 | Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
 | Brains | genome length (genes vs neurons), receptive fields (share of hidden neurons fed by the eye, their width, light-and-dark ones), tiled layers, neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
-| Eyes | level, sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
+| Eyes | level, one-pixel cue left (how much a single pixel still tells the kinds apart), sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
 
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
 poison lying): ×1 means no preference. It is the number to watch, because
