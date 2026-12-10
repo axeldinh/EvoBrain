@@ -9,7 +9,7 @@
 use evobrain_core::config::{level_info, MAX_LEVEL};
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
-use evobrain_core::world::{food_colour, is_banded, rock_colour, Agent, SAVE_VERSION};
+use evobrain_core::world::{food_colour, is_banded, rock_colour, Agent, Food, SAVE_VERSION};
 use evobrain_core::{Config, SaveFile, World};
 use macroquad::prelude::*;
 use std::cell::RefCell;
@@ -40,12 +40,17 @@ fn kind_colour(cfg: &Config, kind: u8) -> Color {
         cfg.colour_b
     })
 }
-/// A food item: a disc, with a dark core for the banded kind.
-fn draw_item(x: f32, y: f32, r: f32, c: Color, banded: bool) {
+/// A food item: a disc, with a dark core (`core` = (width, darkness)) for
+/// the banded kind.
+fn draw_item(x: f32, y: f32, r: f32, c: Color, core: Option<(f32, f32)>) {
     draw_circle(x, y, r, c);
-    if banded {
-        draw_circle(x, y, r / 3.0, mix(c, rgb(0x000000), 0.75));
+    if let Some((width, dark)) = core {
+        draw_circle(x, y, r * width, mix(c, rgb(0x000000), 1.0 - dark));
     }
+}
+
+fn item_core(cfg: &Config, f: &Food) -> Option<(f32, f32)> {
+    is_banded(cfg, f).then_some((cfg.core_width, cfg.core_darkness))
 }
 fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::new(
@@ -622,7 +627,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
         Tab::Eyes => vec![
             chart(
                 "Environment level",
-                "1 colours · 2 hues · 3 shades · 4 patterns · 5 clutter · 6 switch · 7 grey · 8 grey shades · 9 grey patterns",
+                "1–6 colours… · 7 grey · 8 grey shades · 9–15 spots: from darker to same average grey, big to small",
                 Count,
                 vec![s("level", AMBER, |w| {
                     (w.level > 0).then_some(w.level as f32)
@@ -676,6 +681,14 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 "Sensors that subtract what they see (e.g. red minus green)",
                 Percent,
                 vec![s("inhibitory", RED, |w| Some(w.inhibitory_sensor_share))],
+            ),
+            chart(
+                "Pattern visible from",
+                "Distance at which a dark core covers a whole pixel (eating: 5)",
+                Number,
+                vec![s("distance", PINK, |w| {
+                    (w.pattern_range > 0.0).then_some(w.pattern_range)
+                })],
             ),
             chart(
                 "What there is to see",
@@ -1297,7 +1310,7 @@ fn draw_scene_simple(w: &World, r: Rect, g: &Geo, sel: Option<(u64, u64)>) {
     for f in &w.food {
         let c = c3(food_colour(&w.cfg, f));
         let (x, y) = (ox + f.x * s, oy + f.y * s);
-        draw_item(x, y, fr, c, is_banded(&w.cfg, f));
+        draw_item(x, y, fr, c, item_core(&w.cfg, f));
         if f.kind != w.good_kind {
             draw_circle_lines(x, y, fr * 1.6, 1.0, alpha(RED, 0.6));
         }
@@ -1500,7 +1513,7 @@ fn draw_scene_showcase(w: &World, st: &ShowState, r: Rect, g: &Geo, sel: Option<
     // Food, in the colours the eyes see: edible glows, poison is spiky.
     for (i, f) in w.food.iter().enumerate() {
         let c = c3(food_colour(&w.cfg, f));
-        let banded = is_banded(&w.cfg, f);
+        let banded = item_core(&w.cfg, f);
         let (x, y) = (ox + f.x * s, oy + f.y * s);
         let ph = i as f32 * 1.7;
         if f.kind == w.good_kind {
@@ -1648,7 +1661,7 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
     let (ww, wh) = (app.world.cfg.width * s, app.world.cfg.height * s);
     let ox = r.x + (r.w - ww) / 2.0;
     let oy = r.y + (r.h - wh) / 2.0;
-    let fr = (2.4 * s).max(1.8);
+    let fr = (0.8 * app.world.cfg.item_radius * s).max(1.8);
     let ar = (5.6 * s).max(4.0);
     let sel = app.selected_agent().map(|a| (a.id, a.founder));
     let geo = Geo { ox, oy, s, ar, fr };
@@ -1668,7 +1681,8 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
     let size = u * 0.62;
     let good = w.good_kind;
     let edible = kind_colour(&w.cfg, good);
-    let edible_banded = w.cfg.banded_b && good == 1;
+    let edible_banded =
+        (w.cfg.banded_b && good == 1).then_some((w.cfg.core_width, w.cfg.core_darkness));
     let flips = w.cfg.flip_period > 0;
     let lvl = format!("Level {} · {}", w.cfg.level, level_info(w.cfg.level).0);
     let label = if flips {
@@ -1734,7 +1748,13 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
     } else {
         draw_circle_lines(lx, ly, u * 0.3, 1.0, alpha(RED, 0.6));
     }
-    draw_item(lx, ly, u * 0.16, poison, w.cfg.banded_b && good == 0);
+    draw_item(
+        lx,
+        ly,
+        u * 0.16,
+        poison,
+        (w.cfg.banded_b && good == 0).then_some((w.cfg.core_width, w.cfg.core_darkness)),
+    );
     lx += u * 0.5;
     lx += txt_c("poison", lx, ly, leg, DIM, false) + u * 0.7;
     for (k, t) in [0.0, 0.5, 1.0].iter().enumerate() {
@@ -2852,7 +2872,8 @@ async fn main() {
                 sy,
                 ss * 0.4,
                 edible,
-                w.cfg.banded_b && w.good_kind == 1,
+                (w.cfg.banded_b && w.good_kind == 1)
+                    .then_some((w.cfg.core_width, w.cfg.core_darkness)),
             );
             txt_c("edible", sx + ss * 1.1, sy, ss, DIM, false);
         }

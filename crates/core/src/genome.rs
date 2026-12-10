@@ -259,10 +259,22 @@ impl Genome {
             prune_below: rng.range(0.01, 0.1),
             max_out: 12,
             w_max: 2.0,
-            hebb_mix: if rng.chance(0.5) { rng.range(0.0, 0.1) } else { 0.0 },
-            homeo_plus: if rng.chance(0.5) { rng.range(0.0, 0.1) } else { 0.0 },
+            hebb_mix: if rng.chance(0.5) {
+                rng.range(0.0, 0.1)
+            } else {
+                0.0
+            },
+            homeo_plus: if rng.chance(0.5) {
+                rng.range(0.0, 0.1)
+            } else {
+                0.0
+            },
             homeo_tau: rng.range(100.0, 2000.0),
-            in_norm: if rng.chance(0.3) { rng.range(0.5, 3.0) } else { 0.0 },
+            in_norm: if rng.chance(0.3) {
+                rng.range(0.5, 3.0)
+            } else {
+                0.0
+            },
             childhood: 0.0,
             repro_energy: rng.range(140.0, 220.0),
             child_share: rng.range(0.3, 0.6),
@@ -443,7 +455,11 @@ impl Genome {
         }
         // Normalisation switches on or off now and then.
         if rng.chance(0.005) {
-            self.in_norm = if self.in_norm > 0.0 { 0.0 } else { rng.range(0.5, 3.0) };
+            self.in_norm = if self.in_norm > 0.0 {
+                0.0
+            } else {
+                rng.range(0.5, 3.0)
+            };
         }
         if rng.chance(p) {
             let v = self.max_out as f32 + rng.normal() * s * 10.0;
@@ -728,6 +744,10 @@ mod tests {
         let p48: std::collections::HashSet<usize> = (0..48)
             .map(|k| input_pixel(sheet_neuron(&t, k, 48).0).unwrap().0)
             .collect();
-        assert_eq!(p48.len(), 48, "48 columns read every pixel of a 48-pixel eye");
+        assert_eq!(
+            p48.len(),
+            48,
+            "48 columns read every pixel of a 48-pixel eye"
+        );
     }
 }

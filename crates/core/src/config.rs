@@ -37,6 +37,10 @@ pub struct Config {
     pub colour_jitter: f32,
     /// Kind B has a dark core (a pattern, seen only up close).
     pub banded_b: bool,
+    /// The core: its width as a share of the item's width, and how dark it
+    /// is (its colour is multiplied by this).
+    pub core_width: f32,
+    pub core_darkness: f32,
     /// Colour of empty space on the retina, and per-pixel noise on top.
     pub background: [f32; 3],
     /// Greyscale eyes: every pixel shows its brightness (luminance) on all
@@ -111,6 +115,8 @@ impl Default for Config {
             colour_b: [0.2, 0.45, 1.0],
             colour_jitter: 0.0,
             banded_b: false,
+            core_width: 1.0 / 3.0,
+            core_darkness: 0.25,
             background: [0.05, 0.05, 0.08],
             greyscale: false,
             fade_to_background: false,
@@ -148,7 +154,7 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 9;
+pub const MAX_LEVEL: u8 = 15;
 
 /// First level of the greyscale path (towards camera images).
 pub const FIRST_GREY_LEVEL: u8 = 7;
@@ -163,8 +169,35 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
         5 => ("Clutter", "Patterns, plus rocks that look a bit like food"),
         6 => ("Switch", "Clutter, and which kind is edible swaps"),
         7 => ("Grey", "Greyscale eyes: light food, dark food, grey ground"),
-        8 => ("Grey shades", "Light grey vs dark grey, close to the ground's grey"),
-        _ => ("Grey patterns", "Same grey: poison has a dark core"),
+        8 => (
+            "Grey shades",
+            "Light grey vs dark grey, close to the ground's grey",
+        ),
+        9 => (
+            "Big spots",
+            "Big items; the darker kind also has a big dark spot",
+        ),
+        10 => ("Spots", "The spotted kind is only a little darker"),
+        11 => (
+            "Same rim, big spot",
+            "Same grey around the spot: darker only on average",
+        ),
+        12 => (
+            "Brighter rim",
+            "The spotted kind's rim brightens: on average barely darker",
+        ),
+        13 => (
+            "Same average",
+            "Same average grey: only the spot's shape tells",
+        ),
+        14 => (
+            "Same average, smaller",
+            "Smaller items: the spot is seen from closer",
+        ),
+        _ => (
+            "Same average, small",
+            "Small items: the spot is seen up close only",
+        ),
     }
 }
 
@@ -181,6 +214,9 @@ impl Config {
         self.colour_b = d.colour_b;
         self.colour_jitter = d.colour_jitter;
         self.banded_b = d.banded_b;
+        self.core_width = d.core_width;
+        self.core_darkness = d.core_darkness;
+        self.item_radius = d.item_radius;
         self.retina_noise = d.retina_noise;
         self.rock_count = d.rock_count;
         self.flip_period = d.flip_period;
@@ -239,11 +275,34 @@ impl Config {
                 self.colour_b = [0.3, 0.3, 0.3];
                 self.colour_jitter = 0.08;
             }
-            // Same grey: only the pattern tells them apart, up close.
+            // A ladder from brightness to shape (9–15). The plain kind is
+            // light grey; the spotted kind has a dark spot in the middle. It
+            // starts darker all over (9–10), then only its spot is darker, so
+            // it is still darker on average (11); then its rim brightens until
+            // both kinds have the same average grey (12–13): from there only
+            // the pattern, bright–dark–bright, tells them apart, first on
+            // big items, then on smaller ones (14–15).
             _ => {
-                self.colour_a = [0.85, 0.85, 0.85];
-                self.colour_b = [0.85, 0.85, 0.85];
+                const PLAIN: f32 = 0.65;
+                let (width, dark) = (0.4, 0.2);
+                // Rim brightness that gives the spotted kind the plain kind's
+                // average grey.
+                let same_average = PLAIN / (1.0 - width * (1.0 - dark));
+                let (rim, radius, width, dark) = match level {
+                    9 => (0.4, 6.0, 0.5, 0.1),
+                    10 => (0.55, 6.0, 0.5, 0.1),
+                    11 => (PLAIN, 6.0, width, dark),
+                    12 => ((PLAIN + same_average) / 2.0, 6.0, width, dark),
+                    13 => (same_average, 6.0, width, dark),
+                    14 => (same_average, 4.5, width, dark),
+                    _ => (same_average, 3.0, width, dark),
+                };
+                self.colour_a = [PLAIN; 3];
+                self.colour_b = [rim; 3];
                 self.banded_b = true;
+                self.item_radius = radius;
+                self.core_width = width;
+                self.core_darkness = dark;
             }
         }
     }

@@ -277,9 +277,7 @@ impl Brain {
             noise: (0..n).map(|i| tp(i).noise).collect(),
             gain: (0..n).map(|i| tp(i).gain).collect(),
             plast: (0..n).map(|i| tp(i).plasticity).collect(),
-            is_sensor: (0..n)
-                .map(|i| tp(i).is_sensor())
-                .collect(),
+            is_sensor: (0..n).map(|i| tp(i).is_sensor()).collect(),
             ntype,
             pos,
             v: vec![0.0; n],
@@ -481,7 +479,13 @@ impl Brain {
         let lr_d = g.learning_rate * (g.hebb_mix + self.dopamine);
         let lr_d = if lr_d.abs() > 1e-7 { lr_d } else { 0.0 };
         // Dopamine changed sign: everybody catches up first (see module docs).
-        let sign = if lr_d > 0.0 { 1 } else if lr_d < 0.0 { -1 } else { 0 };
+        let sign = if lr_d > 0.0 {
+            1
+        } else if lr_d < 0.0 {
+            -1
+        } else {
+            0
+        };
         if sign != 0 {
             if self.dop_sign != 0 && self.dop_sign != sign {
                 self.settle_to(g.w_max);
@@ -703,7 +707,11 @@ pub fn benchmark_genome(rng: &mut Rng, hidden: u16) -> Genome {
         y: 0.5,
         spread,
         gain: 0.2,
-        noise: if matches!(role, Role::Sensor(_)) { 0.3 } else { 0.06 },
+        noise: if matches!(role, Role::Sensor(_)) {
+            0.3
+        } else {
+            0.06
+        },
         plasticity: 1.0,
         eye_from: 0.0,
         eye_to: 0.0,
@@ -711,13 +719,21 @@ pub fn benchmark_genome(rng: &mut Rng, hidden: u16) -> Genome {
         tiled: false,
     };
     let exc = (hidden as f32 * 0.8) as u16;
-    g.types.push(ty(0, Role::Sensor(N_BODY as u16), 256, 0.1, 0.08, true));
+    g.types
+        .push(ty(0, Role::Sensor(N_BODY as u16), 256, 0.1, 0.08, true));
     g.types.push(ty(1, Role::Hidden, exc, 0.5, 0.2, true));
-    g.types.push(ty(2, Role::Hidden, hidden - exc, 0.5, 0.2, false));
+    g.types
+        .push(ty(2, Role::Hidden, hidden - exc, 0.5, 0.2, false));
     g.types.push(ty(3, Role::Motor(0), 20, 0.9, 0.05, true));
     g.types.push(ty(4, Role::Motor(1), 20, 0.9, 0.05, true));
     g.next_id = 5;
-    let rule = |from, to, prob, weight, radius| ConnRule { from, to, prob, weight, radius };
+    let rule = |from, to, prob, weight, radius| ConnRule {
+        from,
+        to,
+        prob,
+        weight,
+        radius,
+    };
     g.rules.push(rule(0, 1, 0.3, 0.3, 0.15));
     g.rules.push(rule(1, 1, 0.5, 0.03, 0.06));
     g.rules.push(rule(1, 2, 0.5, 0.1, 0.06));
@@ -813,7 +829,10 @@ mod tests {
                 same_spikes += 1;
             }
         }
-        assert!(same_spikes >= ticks * 9 / 10, "spikes diverged: {same_spikes}/{ticks}");
+        assert!(
+            same_spikes >= ticks * 9 / 10,
+            "spikes diverged: {same_spikes}/{ticks}"
+        );
         a.settle(&g);
         let (mut max_dw, mut sum_w) = (0.0f32, 0.0f32);
         for (oa, ob) in a.out.iter().zip(&b.out) {
@@ -845,11 +864,20 @@ mod tests {
                 b.step(&g, &sensors, 0.0, 0.97, 0, &mut rng);
             }
             b.settle(&g);
-            let diff: f32 = b.out.iter().flatten().zip(&before).map(|(s, w)| (s.w - w).abs()).sum();
+            let diff: f32 = b
+                .out
+                .iter()
+                .flatten()
+                .zip(&before)
+                .map(|(s, w)| (s.w - w).abs())
+                .sum();
             changed.push(diff);
         }
         assert!(changed[0] < 1e-6, "no dopamine, no hebb: {changed:?}");
-        assert!(changed[1] > 1e-2, "hebb_mix should change weights: {changed:?}");
+        assert!(
+            changed[1] > 1e-2,
+            "hebb_mix should change weights: {changed:?}"
+        );
     }
 
     /// Self-adjusting thresholds calm a neuron that is driven hard.
@@ -878,6 +906,9 @@ mod tests {
             }
             rates.push(spikes);
         }
-        assert!(rates[1] * 2 < rates[0], "homeostasis should halve busy firing: {rates:?}");
+        assert!(
+            rates[1] * 2 < rates[0],
+            "homeostasis should halve busy firing: {rates:?}"
+        );
     }
 }
