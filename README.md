@@ -90,7 +90,10 @@ New properties of the simulation should come with their stats.
   agent to see its brain fire and its family highlighted; the other tabs
   hold the graphs, one page per theme. "World off" hides the world so the
   frame time goes to simulating (at Max speed the screen then refreshes
-  about 10 times a second). The world autosaves and resumes on the next
+  about 10 times a second). The switch in the world's corner picks the
+  look: **Simple** (plain dots, cheapest) or **Showcase** for demos
+  (creatures with eyes, beating fins and trails, glowing food, spiky
+  poison, brains that glow when they fire, animated births and deaths). The world autosaves and resumes on the next
   launch.
 - `crates/cli`: headless runner for long evolutions.
 

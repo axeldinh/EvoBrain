@@ -12,6 +12,7 @@ use evobrain_core::world::Agent;
 use evobrain_core::{Config, SaveFile, World};
 use macroquad::prelude::*;
 use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 // ---------- palette ----------
@@ -112,6 +113,22 @@ fn text_w(s: &str, size: f32, bold: bool) -> f32 {
     with_font(bold, |font| {
         measure_text(s, font, (size * dpi).round().max(1.0) as u16, 1.0 / dpi).width
     })
+}
+
+/// `s` shortened with an ellipsis so it fits in `max_w`.
+fn fit(s: &str, size: f32, bold: bool, max_w: f32) -> String {
+    if text_w(s, size, bold) <= max_w {
+        return s.to_owned();
+    }
+    let mut chars: Vec<char> = s.chars().collect();
+    while !chars.is_empty() {
+        chars.pop();
+        let t: String = chars.iter().collect::<String>().trim_end().to_owned() + "…";
+        if text_w(&t, size, bold) <= max_w {
+            return t;
+        }
+    }
+    String::new()
 }
 
 /// Text vertically centred on `cy`.
@@ -527,7 +544,14 @@ fn draw_chart(r: Rect, c: &Chart, h: &[Window], u: f32) {
         }
     }
     y += title * 0.5 + small * 0.9;
-    txt_c(c.hint, r.x + pad, y, small, DIM, false);
+    txt_c(
+        &fit(c.hint, small, false, r.w - 2.0 * pad),
+        r.x + pad,
+        y,
+        small,
+        DIM,
+        false,
+    );
     if c.series.len() > 1 {
         y += small * 1.5;
         let mut x = r.x + pad;
@@ -723,6 +747,45 @@ struct App {
     steps_per_sec: f32,
     scroll: f32,
     drag_y: Option<f32>,
+    style: Style,
+    show: ShowState,
+}
+
+/// How the world is drawn: plain dots, or a richer look for demos.
+#[derive(PartialEq, Clone, Copy)]
+enum Style {
+    Simple,
+    Showcase,
+}
+
+/// Births and deaths seen by the Showcase style (real-time animations).
+struct Fx {
+    pos: Vec2,
+    t0: f64,
+    color: Color,
+    birth: bool,
+}
+
+/// State only the Showcase style needs. Emptied in the other modes.
+#[derive(Default)]
+struct ShowState {
+    trails: HashMap<u64, VecDeque<Vec2>>,
+    prev: HashMap<u64, (Vec2, Color)>,
+    fx: Vec<Fx>,
+    last_tick: u64,
+}
+
+impl ShowState {
+    fn clear(&mut self) {
+        *self = ShowState::default();
+    }
+}
+
+const TRAIL: usize = 16;
+const MAX_FX: usize = 120;
+
+fn style_path() -> Option<PathBuf> {
+    save_dir().map(|d| d.join("style.txt"))
 }
 
 fn window_conf() -> Conf {
@@ -819,6 +882,11 @@ impl App {
             steps_per_sec: 0.0,
             scroll: 0.0,
             drag_y: None,
+            style: match style_path().and_then(|p| std::fs::read_to_string(p).ok()) {
+                Some(v) if v.trim() == "showcase" => Style::Showcase,
+                _ => Style::Simple,
+            },
+            show: ShowState::default(),
         }
     }
 
@@ -904,12 +972,80 @@ fn brain_colour(t: f32) -> Color {
     }
 }
 
-fn draw_world(app: &mut App, r: Rect, u: f32) {
-    let w = &app.world;
-    let s = (r.w / w.cfg.width).min(r.h / w.cfg.height);
+/// Where the world sits on screen.
+#[derive(Clone, Copy)]
+struct Geo {
+    ox: f32,
+    oy: f32,
+    /// Pixels per world unit.
+    s: f32,
+    /// Agent and food radius on screen.
+    ar: f32,
+    fr: f32,
+}
+
+fn agent_colours(w: &World) -> impl Fn(&Agent) -> Color + '_ {
+    let min_n = w.agents.iter().map(|a| a.brain.len()).min().unwrap_or(0) as f32;
+    let max_n = w.agents.iter().map(|a| a.brain.len()).max().unwrap_or(1) as f32;
+    move |a: &Agent| {
+        let t = if max_n > min_n {
+            (a.brain.len() as f32 - min_n) / (max_n - min_n)
+        } else {
+            0.5
+        };
+        let energy = (a.energy / w.cfg.max_energy).clamp(0.0, 1.0);
+        // Starving agents fade a little.
+        mix(brain_colour(t), WORLD_BG, 0.3 * (1.0 - energy))
+    }
+}
+
+/// The followed agent's field of view.
+fn draw_fov(w: &World, g: &Geo, sel: Option<(u64, u64)>) {
+    let Some(a) = sel.and_then(|(id, _)| w.agents.iter().find(|a| a.id == id)) else {
+        return;
+    };
+    let (x, y) = (g.ox + a.x * g.s, g.oy + a.y * g.s);
+    let range = w.cfg.eye_range * g.s;
+    let segs = 24;
+    let cone = alpha(SELECT, 0.06);
+    for k in 0..segs {
+        let a0 = a.heading - w.cfg.eye_half_fov + 2.0 * w.cfg.eye_half_fov * k as f32 / segs as f32;
+        let a1 = a0 + 2.0 * w.cfg.eye_half_fov / segs as f32;
+        draw_triangle(
+            vec2(x, y),
+            vec2(x + a0.cos() * range, y + a0.sin() * range),
+            vec2(x + a1.cos() * range, y + a1.sin() * range),
+            cone,
+        );
+    }
+    for side in [-1.0, 1.0] {
+        let ang = a.heading + side * w.cfg.eye_half_fov;
+        draw_line(
+            x,
+            y,
+            x + ang.cos() * range,
+            y + ang.sin() * range,
+            1.0,
+            alpha(SELECT, 0.35),
+        );
+    }
+}
+
+/// Family rings and the pulsing ring of the followed agent.
+fn draw_selection_marks(a: &Agent, x: f32, y: f32, ar: f32, sel: Option<(u64, u64)>) {
+    if let Some((id, founder)) = sel {
+        if a.id == id {
+            let pulse = ar * (2.2 + 0.25 * (get_time() as f32 * 4.0).sin());
+            draw_circle_lines(x, y, pulse, 2.0, SELECT);
+        } else if a.founder == founder {
+            draw_circle_lines(x, y, ar * 1.7, 1.2, alpha(SELECT, 0.45));
+        }
+    }
+}
+
+fn draw_scene_simple(w: &World, r: Rect, g: &Geo, sel: Option<(u64, u64)>) {
+    let Geo { ox, oy, s, ar, fr } = *g;
     let (ww, wh) = (w.cfg.width * s, w.cfg.height * s);
-    let ox = r.x + (r.w - ww) / 2.0;
-    let oy = r.y + (r.h - wh) / 2.0;
     draw_rectangle(r.x, r.y, r.w, r.h, BG);
     draw_rectangle(ox, oy, ww, wh, WORLD_BG);
     // Faint grid, for a sense of scale and motion.
@@ -926,8 +1062,7 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
         gy += step;
     }
 
-    // Food: edible = solid with a glow, poison = ring.
-    let fr = (2.4 * s).max(1.8);
+    // Food: edible = solid, poison = ring.
     for f in &w.food {
         let c = if f.kind == 0 { COLOUR_A } else { COLOUR_B };
         let (x, y) = (ox + f.x * s, oy + f.y * s);
@@ -938,58 +1073,12 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
         }
     }
 
-    let ar = (5.6 * s).max(4.0);
-    let min_n = w.agents.iter().map(|a| a.brain.len()).min().unwrap_or(0) as f32;
-    let max_n = w.agents.iter().map(|a| a.brain.len()).max().unwrap_or(1) as f32;
-    let sel = app.selected_agent().map(|a| (a.id, a.founder));
-    let time = get_time() as f32;
-
-    // Selected agent's field of view, under everything else.
-    if let Some(a) = app.selected_agent() {
-        let (x, y) = (ox + a.x * s, oy + a.y * s);
-        let range = w.cfg.eye_range * s;
-        let segs = 24;
-        let cone = alpha(SELECT, 0.06);
-        for k in 0..segs {
-            let a0 =
-                a.heading - w.cfg.eye_half_fov + 2.0 * w.cfg.eye_half_fov * k as f32 / segs as f32;
-            let a1 = a0 + 2.0 * w.cfg.eye_half_fov / segs as f32;
-            draw_triangle(
-                vec2(x, y),
-                vec2(x + a0.cos() * range, y + a0.sin() * range),
-                vec2(x + a1.cos() * range, y + a1.sin() * range),
-                cone,
-            );
-        }
-        for side in [-1.0, 1.0] {
-            let ang = a.heading + side * w.cfg.eye_half_fov;
-            draw_line(
-                x,
-                y,
-                x + ang.cos() * range,
-                y + ang.sin() * range,
-                1.0,
-                alpha(SELECT, 0.35),
-            );
-        }
-    }
-
+    draw_fov(w, g, sel);
+    let colour = agent_colours(w);
     for a in &w.agents {
         let (x, y) = (ox + a.x * s, oy + a.y * s);
-        let t = if max_n > min_n {
-            (a.brain.len() as f32 - min_n) / (max_n - min_n)
-        } else {
-            0.5
-        };
-        let energy = (a.energy / w.cfg.max_energy).clamp(0.0, 1.0);
-        // Starving agents fade a little.
-        let body = mix(brain_colour(t), WORLD_BG, 0.3 * (1.0 - energy));
-        // Same family as the followed agent.
-        if let Some((id, founder)) = sel {
-            if a.founder == founder && a.id != id {
-                draw_circle_lines(x, y, ar * 1.7, 1.2, alpha(SELECT, 0.45));
-            }
-        }
+        let body = colour(a);
+        draw_selection_marks(a, x, y, ar, sel);
         // Flash in the colour just tasted.
         for k in 0..2 {
             let tv = a.taste[k];
@@ -1018,11 +1107,321 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
             ar * 0.28,
             alpha(WHITE, 0.75),
         );
-        if Some(a.id) == sel.map(|s| s.0) {
-            let pulse = ar * (2.2 + 0.25 * (time * 4.0).sin());
-            draw_circle_lines(x, y, pulse, 2.0, SELECT);
+    }
+}
+
+impl ShowState {
+    /// Follow the world: trails, births and deaths. Runs once per frame.
+    fn update(&mut self, w: &World) {
+        let now = get_time();
+        self.fx.retain(|f| now - f.t0 < 1.2);
+        if w.tick == self.last_tick {
+            return;
+        }
+        self.last_tick = w.tick;
+        let colour = agent_colours(w);
+        let jump = w.cfg.width.min(w.cfg.height) / 3.0;
+        let mut seen = HashMap::with_capacity(w.agents.len());
+        for a in &w.agents {
+            let p = vec2(a.x, a.y);
+            let c = colour(a);
+            let t = self.trails.entry(a.id).or_default();
+            // Wrapping around the edge would draw a line across the world.
+            if t.back().is_some_and(|q| q.distance(p) > jump) {
+                t.clear();
+            }
+            t.push_back(p);
+            while t.len() > TRAIL {
+                t.pop_front();
+            }
+            if !self.prev.is_empty() && !self.prev.contains_key(&a.id) && self.fx.len() < MAX_FX {
+                self.fx.push(Fx {
+                    pos: p,
+                    t0: now,
+                    color: c,
+                    birth: true,
+                });
+            }
+            seen.insert(a.id, (p, c));
+        }
+        for (id, (p, c)) in &self.prev {
+            if !seen.contains_key(id) && self.fx.len() < MAX_FX {
+                self.fx.push(Fx {
+                    pos: *p,
+                    t0: now,
+                    color: *c,
+                    birth: false,
+                });
+            }
+        }
+        self.trails.retain(|id, _| seen.contains_key(id));
+        self.prev = seen;
+    }
+}
+
+fn clip(r: Option<Rect>) {
+    let dpi = screen_dpi_scale();
+    let gl = unsafe { get_internal_gl() };
+    gl.quad_gl.scissor(r.map(|r| {
+        (
+            (r.x * dpi) as i32,
+            (r.y * dpi) as i32,
+            (r.w * dpi) as i32,
+            (r.h * dpi) as i32,
+        )
+    }));
+}
+
+/// Cheap integer hash → [0,1), for decorations that must not flicker.
+fn hash01(i: u32, k: u32) -> f32 {
+    let mut x = i.wrapping_mul(0x9E37_79B9) ^ k.wrapping_mul(0x85EB_CA6B);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x2C1B_3C6D);
+    x ^= x >> 12;
+    (x & 0xFFFF) as f32 / 65536.0
+}
+
+fn draw_poison_star(x: f32, y: f32, r: f32, rot: f32, c: Color) {
+    let n = 7;
+    for k in 0..n {
+        let a0 = rot + std::f32::consts::TAU * k as f32 / n as f32;
+        let a1 = a0 + std::f32::consts::TAU / n as f32;
+        let am = (a0 + a1) / 2.0;
+        let inner = r * 0.55;
+        draw_triangle(
+            vec2(x + a0.cos() * inner, y + a0.sin() * inner),
+            vec2(x + am.cos() * r * 1.45, y + am.sin() * r * 1.45),
+            vec2(x + a1.cos() * inner, y + a1.sin() * inner),
+            c,
+        );
+        draw_triangle(
+            vec2(x, y),
+            vec2(x + a0.cos() * inner, y + a0.sin() * inner),
+            vec2(x + a1.cos() * inner, y + a1.sin() * inner),
+            c,
+        );
+    }
+}
+
+/// The demo look: glowing food, spiky poison, creatures with eyes, fins and
+/// trails, brains that glow when they fire, births and deaths animated.
+fn draw_scene_showcase(w: &World, st: &ShowState, r: Rect, g: &Geo, sel: Option<(u64, u64)>) {
+    let Geo { ox, oy, s, ar, fr } = *g;
+    let (ww, wh) = (w.cfg.width * s, w.cfg.height * s);
+    let time = get_time() as f32;
+    draw_rectangle(r.x, r.y, r.w, r.h, BG);
+    clip(Some(Rect::new(ox, oy, ww, wh)));
+
+    // Deep-water background: radial gradient.
+    let (cx, cy) = (ox + ww / 2.0, oy + wh / 2.0);
+    let rad = (ww * ww + wh * wh).sqrt() / 2.0;
+    let centre = rgb(0x12223a);
+    let rim = rgb(0x05070c);
+    let segs = 40u16;
+    let mut v = vec![Vertex::new(cx, cy, 0.0, 0.0, 0.0, centre)];
+    let mut idx = Vec::new();
+    for k in 0..=segs {
+        let a = std::f32::consts::TAU * k as f32 / segs as f32;
+        v.push(Vertex::new(
+            cx + a.cos() * rad,
+            cy + a.sin() * rad,
+            0.0,
+            0.0,
+            0.0,
+            rim,
+        ));
+        if k > 0 {
+            idx.extend_from_slice(&[0, k, k + 1]);
         }
     }
+    draw_mesh(&Mesh {
+        vertices: v,
+        indices: idx,
+        texture: None,
+    });
+
+    // Drifting plankton.
+    for i in 0..90u32 {
+        let bx = hash01(i, 1) * w.cfg.width;
+        let by = hash01(i, 2) * w.cfg.height;
+        let vx = (hash01(i, 3) - 0.5) * 6.0;
+        let vy = (hash01(i, 4) - 0.5) * 6.0;
+        let x = ox + (bx + vx * time).rem_euclid(w.cfg.width) * s;
+        let y = oy + (by + vy * time).rem_euclid(w.cfg.height) * s;
+        let tw = 0.5 + 0.5 * (time * (0.6 + hash01(i, 5)) + i as f32).sin();
+        draw_circle(
+            x,
+            y,
+            0.6 + hash01(i, 6) * 1.2,
+            alpha(rgb(0x9fc6ff), 0.05 + 0.12 * tw),
+        );
+    }
+
+    // Food.
+    for (i, f) in w.food.iter().enumerate() {
+        let c = if f.kind == 0 { COLOUR_A } else { COLOUR_B };
+        let (x, y) = (ox + f.x * s, oy + f.y * s);
+        let ph = i as f32 * 1.7;
+        if f.kind == w.good_kind {
+            let p = 0.5 + 0.5 * (time * 2.2 + ph).sin();
+            draw_circle(x, y, fr * (3.0 + p), alpha(c, 0.05));
+            draw_circle(x, y, fr * 2.0, alpha(c, 0.10 + 0.06 * p));
+            draw_circle(x, y, fr * 1.1, c);
+            draw_circle(x - fr * 0.3, y - fr * 0.3, fr * 0.35, alpha(WHITE, 0.7));
+        } else {
+            draw_poison_star(x, y, fr, time * 0.6 + ph, mix(c, rgb(0x000000), 0.15));
+            draw_circle(x, y, fr * 0.3, alpha(rgb(0x000000), 0.6));
+        }
+    }
+
+    draw_fov(w, g, sel);
+    let colour = agent_colours(w);
+
+    // Trails, under all bodies.
+    for a in &w.agents {
+        if let Some(t) = st.trails.get(&a.id) {
+            let c = colour(a);
+            let n = t.len();
+            for (k, (p, q)) in t.iter().zip(t.iter().skip(1)).enumerate() {
+                let f = (k + 1) as f32 / n as f32;
+                draw_line(
+                    ox + p.x * s,
+                    oy + p.y * s,
+                    ox + q.x * s,
+                    oy + q.y * s,
+                    ar * 0.55 * f,
+                    alpha(c, 0.35 * f),
+                );
+            }
+        }
+    }
+
+    for a in &w.agents {
+        let (x, y) = (ox + a.x * s, oy + a.y * s);
+        let body = colour(a);
+        let (hc, hs) = (a.heading.cos(), a.heading.sin());
+        // Local (forward, side) → screen.
+        let at = |f: f32, sd: f32| vec2(x + hc * f - hs * sd, y + hs * f + hc * sd);
+
+        // Glow: how much of the brain is firing right now.
+        let act = if a.brain.is_empty() {
+            0.0
+        } else {
+            (a.brain.spikes_last_tick as f32 / a.brain.len() as f32 * 4.0).min(1.0)
+        };
+        draw_circle(x, y, ar * 2.4, alpha(body, 0.04 + 0.16 * act));
+        draw_selection_marks(a, x, y, ar, sel);
+
+        // Eating: a ring and sparks in the colour just tasted.
+        for k in 0..2 {
+            let tv = a.taste[k];
+            if tv > 0.3 {
+                let c = if k == 0 { COLOUR_A } else { COLOUR_B };
+                let rr = ar * (1.3 + (1.0 - tv) * 2.4);
+                draw_circle_lines(x, y, rr, 1.5, alpha(c, tv));
+                for j in 0..6 {
+                    let ang = j as f32 * 1.047 + a.id as f32;
+                    draw_circle(x + ang.cos() * rr, y + ang.sin() * rr, 1.6, alpha(c, tv));
+                }
+            }
+        }
+
+        // Two fins that beat faster when the agent goes faster.
+        let beat = time * (5.0 + 14.0 * a.speed / w.cfg.max_speed.max(1e-3)) + a.id as f32;
+        for side in [-1.0f32, 1.0] {
+            let mut p = at(-ar * 0.6, side * ar * 0.55);
+            for j in 0..4 {
+                let wig = (beat - j as f32 * 0.9).sin() * 0.55 * side;
+                let ang = a.heading + std::f32::consts::PI - side * 0.45 + wig;
+                let q = p + vec2(ang.cos(), ang.sin()) * ar * 0.5;
+                draw_line(
+                    p.x,
+                    p.y,
+                    q.x,
+                    q.y,
+                    (1.8 - j as f32 * 0.35).max(0.8),
+                    alpha(body, 0.85),
+                );
+                p = q;
+            }
+        }
+
+        // Body: an ellipse with a lighter core.
+        let n = 18;
+        let ell = |k: usize, sc: f32, shift: f32| {
+            let t = std::f32::consts::TAU * k as f32 / n as f32;
+            at(t.cos() * ar * 1.35 * sc + shift, t.sin() * ar * 0.95 * sc)
+        };
+        let core = mix(body, WHITE, 0.25);
+        for k in 0..n {
+            draw_triangle(vec2(x, y), ell(k, 1.0, 0.0), ell(k + 1, 1.0, 0.0), body);
+        }
+        let c2 = at(ar * 0.15, 0.0);
+        for k in 0..n {
+            draw_triangle(
+                c2,
+                ell(k, 0.55, ar * 0.15),
+                ell(k + 1, 0.55, ar * 0.15),
+                core,
+            );
+        }
+
+        // Eyes looking ahead.
+        for side in [-1.0f32, 1.0] {
+            let e = at(ar * 0.8, side * ar * 0.45);
+            draw_circle(e.x, e.y, ar * 0.32, WHITE);
+            let pu = at(ar * 0.9, side * ar * 0.45);
+            draw_circle(pu.x, pu.y, ar * 0.16, rgb(0x0b0e14));
+        }
+    }
+
+    // Births sparkle, deaths fade.
+    let now = get_time();
+    for f in &st.fx {
+        let t = ((now - f.t0) / 1.2) as f32;
+        let (x, y) = (ox + f.pos.x * s, oy + f.pos.y * s);
+        let fade = 1.0 - t;
+        if f.birth {
+            draw_circle_lines(x, y, ar * (1.0 + t * 2.5), 1.5, alpha(GREEN, 0.7 * fade));
+            for j in 0..5 {
+                let ang = j as f32 * 1.2566 + t * 2.0;
+                let rr = ar * (1.0 + t * 2.0);
+                draw_circle(
+                    x + ang.cos() * rr,
+                    y + ang.sin() * rr,
+                    1.5,
+                    alpha(WHITE, fade),
+                );
+            }
+        } else {
+            // A soul-like dot drifting up as it fades.
+            let up = t * ar * 2.5;
+            draw_circle(x, y - up, ar * 0.6 * fade, alpha(f.color, 0.35 * fade));
+        }
+    }
+    clip(None);
+}
+
+fn draw_world(app: &mut App, r: Rect, u: f32) {
+    let s = (app.world.cfg.width.recip() * r.w).min(r.h / app.world.cfg.height);
+    let (ww, wh) = (app.world.cfg.width * s, app.world.cfg.height * s);
+    let ox = r.x + (r.w - ww) / 2.0;
+    let oy = r.y + (r.h - wh) / 2.0;
+    let fr = (2.4 * s).max(1.8);
+    let ar = (5.6 * s).max(4.0);
+    let sel = app.selected_agent().map(|a| (a.id, a.founder));
+    let geo = Geo { ox, oy, s, ar, fr };
+    match app.style {
+        Style::Simple => {
+            app.show.clear();
+            draw_scene_simple(&app.world, r, &geo, sel);
+        }
+        Style::Showcase => {
+            app.show.update(&app.world);
+            draw_scene_showcase(&app.world, &app.show, r, &geo, sel);
+        }
+    }
+    let w = &app.world;
 
     // Overlay: what is edible, and when it flips.
     let size = u * 0.62;
@@ -1076,11 +1475,15 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
         alpha(PANEL, 0.85),
     );
     let mut lx = ox + u * 0.9;
-    draw_circle(lx, ly, fr, edible);
+    draw_circle(lx, ly, fr.max(u * 0.15), edible);
     lx += u * 0.5;
     lx += txt_c("edible", lx, ly, leg, DIM, false) + u * 0.7;
     let poison = if w.good_kind == 0 { COLOUR_B } else { COLOUR_A };
-    draw_circle_lines(lx, ly, fr * 0.9, (fr * 0.45).max(1.0), poison);
+    if app.style == Style::Showcase {
+        draw_poison_star(lx, ly, u * 0.2, 0.0, poison);
+    } else {
+        draw_circle_lines(lx, ly, fr * 0.9, (fr * 0.45).max(1.0), poison);
+    }
     lx += u * 0.5;
     lx += txt_c("poison", lx, ly, leg, DIM, false) + u * 0.7;
     for (k, t) in [0.0, 0.5, 1.0].iter().enumerate() {
@@ -1088,6 +1491,61 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
     }
     lx += u * 1.4;
     txt_c("small → big brain", lx, ly, leg, DIM, false);
+
+    // Style switch, top right of the world.
+    let ss = u * 0.6;
+    let names = ["Simple", "Showcase"];
+    let sw_ = names
+        .iter()
+        .map(|n| text_w(n, ss, true))
+        .fold(0.0, f32::max)
+        + u * 1.2;
+    let toggle = Rect::new(
+        ox + ww - sw_ * 2.0 - u * 0.5,
+        oy + u * 0.4,
+        sw_ * 2.0 + u * 0.1,
+        u * 1.3,
+    );
+    rrect(toggle, toggle.h / 2.0, alpha(PANEL, 0.85));
+    for (i, n) in names.iter().enumerate() {
+        let seg = Rect::new(
+            toggle.x + u * 0.05 + i as f32 * sw_,
+            toggle.y + u * 0.1,
+            sw_,
+            toggle.h - u * 0.2,
+        );
+        let on = (i == 1) == (app.style == Style::Showcase);
+        if on {
+            rrect(seg, seg.h / 2.0, RAISED);
+        }
+        let tw = text_w(n, ss, true);
+        txt_c(
+            n,
+            seg.x + (seg.w - tw) / 2.0,
+            seg.y + seg.h / 2.0,
+            ss,
+            if on { TEXT } else { DIM },
+            true,
+        );
+    }
+    if clicked_in(toggle) {
+        app.style = if app.style == Style::Simple {
+            Style::Showcase
+        } else {
+            Style::Simple
+        };
+        if let Some(p) = style_path() {
+            let _ = std::fs::write(
+                p,
+                if app.style == Style::Showcase {
+                    "showcase"
+                } else {
+                    "simple"
+                },
+            );
+        }
+        return;
+    }
 
     // Tap to select the nearest agent.
     if is_mouse_button_pressed(MouseButton::Left) {
@@ -1503,6 +1961,7 @@ async fn main() {
             app.world = new_world(preset);
             app.history.clear();
             app.selected = None;
+            app.show.clear();
             app.toast("Started a new world");
         }
 
@@ -1544,8 +2003,10 @@ async fn main() {
                 Rect::new(0.0, top + ws, sw, sh - top - ws),
             )
         };
-        if let Some(wr) = world_r {
-            draw_world(&mut app, wr, u);
+        match world_r {
+            Some(wr) => draw_world(&mut app, wr, u),
+            // Nothing to animate: free the Showcase trails.
+            None => app.show.clear(),
         }
 
         // --- Panel with tabs ---
