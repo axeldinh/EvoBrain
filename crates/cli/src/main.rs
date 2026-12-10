@@ -81,16 +81,19 @@ fn run(args: &[String]) {
     let save = arg(args, "--save");
 
     println!(
-        "{:>9} {:>5} {:>6} {:>7} {:>6} {:>6} {:>7} {:>7} {:>6} {:>6} {:>8}",
+        "{:>9} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6} {:>7} {:>6} {:>6} {:>6} {:>8}",
         "tick",
         "pop",
         "acc",
         "blind",
+        "novic",
+        "exper",
         "bred",
+        "lin",
         "gen",
         "neurons",
         "syn",
-        "types",
+        "brain%",
         "reseed",
         "ticks/s"
     );
@@ -103,17 +106,21 @@ fn run(args: &[String]) {
             let w = world.snapshot();
             let tps = every as f64 / last.elapsed().as_secs_f64();
             last = Instant::now();
+            let opt = |v: Option<f32>| v.map(|x| format!("{x:.2}")).unwrap_or("-".into());
             println!(
-                "{:>9} {:>5} {:>6.2} {:>7.2} {:>6.2} {:>6.1} {:>7.1} {:>7.1} {:>6.2} {:>6} {:>8.0}",
+                "{:>9} {:>5} {:>5.2} {:>5.2} {:>5} {:>5} {:>5} {:>4} {:>6.1} {:>7.1} {:>6.1} {:>6.0} {:>6} {:>8.0}",
                 w.tick,
                 w.population,
                 w.accuracy,
                 w.edible_share,
-                w.reproduced_share,
+                opt(w.accuracy_novice),
+                opt(w.accuracy_experienced),
+                opt(w.reproduced_share),
+                w.lineages,
                 w.mean_generation,
                 w.mean_neurons,
                 w.mean_synapses,
-                w.mean_hidden_types,
+                w.brain_energy_share * 100.0,
                 w.reseeds,
                 tps
             );

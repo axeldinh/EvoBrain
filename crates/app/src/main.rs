@@ -2,31 +2,712 @@
 //! EvoBrain viewer: one code base for Android, macOS, Windows and Linux.
 //!
 //! Shows the world, the brain of any agent you tap, and graphs of what
-//! evolution is doing. The world is saved automatically and resumed on the
-//! next launch.
+//! evolution is doing, grouped by theme. The world view can be switched off
+//! so the frame time goes to simulating. The world is saved automatically
+//! and resumed on the next launch.
 
 use evobrain_core::genome::Role;
-use evobrain_core::stats::Window;
+use evobrain_core::stats::{Window, NOVICE_MEALS};
+use evobrain_core::world::Agent;
 use evobrain_core::{Config, SaveFile, World};
 use macroquad::prelude::*;
+use std::cell::RefCell;
 use std::path::PathBuf;
 
-const COLOUR_A: Color = Color::new(0.25, 0.80, 0.95, 1.0);
-const COLOUR_B: Color = Color::new(1.00, 0.60, 0.20, 1.0);
-const BG: Color = Color::new(0.06, 0.07, 0.09, 1.0);
-const PANEL: Color = Color::new(0.10, 0.11, 0.14, 1.0);
-const BUTTON: Color = Color::new(0.18, 0.20, 0.25, 1.0);
-const TEXT: Color = Color::new(0.88, 0.90, 0.93, 1.0);
-const DIM: Color = Color::new(0.55, 0.58, 0.64, 1.0);
-const SPEEDS: [(u32, &str); 5] = [(1, "x1"), (5, "x5"), (25, "x25"), (100, "x100"), (0, "MAX")];
+// ---------- palette ----------
+
+const fn rgb(hex: u32) -> Color {
+    Color::new(
+        ((hex >> 16) & 0xff) as f32 / 255.0,
+        ((hex >> 8) & 0xff) as f32 / 255.0,
+        (hex & 0xff) as f32 / 255.0,
+        1.0,
+    )
+}
+fn alpha(c: Color, a: f32) -> Color {
+    Color::new(c.r, c.g, c.b, a)
+}
+fn mix(a: Color, b: Color, t: f32) -> Color {
+    Color::new(
+        a.r + (b.r - a.r) * t,
+        a.g + (b.g - a.g) * t,
+        a.b + (b.b - a.b) * t,
+        a.a + (b.a - a.a) * t,
+    )
+}
+
+const COLOUR_A: Color = rgb(0x38c6f4);
+const COLOUR_B: Color = rgb(0xff9a3c);
+const BG: Color = rgb(0x0b0e14);
+const PANEL: Color = rgb(0x121722);
+const CARD: Color = rgb(0x182030);
+const RAISED: Color = rgb(0x222b3d);
+const HOVER: Color = rgb(0x2c374d);
+const ACCENT: Color = rgb(0x5b8def);
+const TEXT: Color = rgb(0xe6e9ef);
+const DIM: Color = rgb(0x8a93a6);
+const FAINT: Color = rgb(0x4a5366);
+const WORLD_BG: Color = rgb(0x070a10);
+const BLUE: Color = rgb(0x7aa2ff);
+const PINK: Color = rgb(0xf472b6);
+const GREEN: Color = rgb(0x34d399);
+const AMBER: Color = rgb(0xfbbf24);
+const VIOLET: Color = rgb(0xa78bfa);
+const RED: Color = rgb(0xf87171);
+const SELECT: Color = rgb(0xfde047);
+
+const SPEEDS: [(u32, &str); 5] = [(1, "×1"), (5, "×5"), (25, "×25"), (100, "×100"), (0, "Max")];
 const HISTORY_EVERY: u64 = 500;
 const HISTORY_MAX: usize = 1200;
 
+// ---------- text ----------
+
+struct Fonts {
+    regular: Font,
+    bold: Font,
+}
+
+thread_local! {
+    static FONTS: RefCell<Option<Fonts>> = const { RefCell::new(None) };
+}
+
+fn load_fonts() {
+    let regular = load_ttf_font_from_bytes(include_bytes!("../assets/Inter-Regular.otf"));
+    let bold = load_ttf_font_from_bytes(include_bytes!("../assets/Inter-SemiBold.otf"));
+    if let (Ok(regular), Ok(bold)) = (regular, bold) {
+        FONTS.with(|f| *f.borrow_mut() = Some(Fonts { regular, bold }));
+    }
+}
+
+/// Text is rasterised at the screen's real pixel density, so it stays sharp
+/// on retina and phone screens.
+fn with_font<R>(bold: bool, f: impl FnOnce(Option<&Font>) -> R) -> R {
+    FONTS.with(|fs| {
+        let fs = fs.borrow();
+        f(fs.as_ref().map(|x| if bold { &x.bold } else { &x.regular }))
+    })
+}
+
+fn txt(s: &str, x: f32, y: f32, size: f32, c: Color, bold: bool) -> f32 {
+    let dpi = screen_dpi_scale();
+    with_font(bold, |font| {
+        draw_text_ex(
+            s,
+            x.round(),
+            y.round(),
+            TextParams {
+                font,
+                font_size: (size * dpi).round().max(1.0) as u16,
+                font_scale: 1.0 / dpi,
+                color: c,
+                ..Default::default()
+            },
+        )
+        .width
+    })
+}
+
+fn text_w(s: &str, size: f32, bold: bool) -> f32 {
+    let dpi = screen_dpi_scale();
+    with_font(bold, |font| {
+        measure_text(s, font, (size * dpi).round().max(1.0) as u16, 1.0 / dpi).width
+    })
+}
+
+/// Text vertically centred on `cy`.
+fn txt_c(s: &str, x: f32, cy: f32, size: f32, c: Color, bold: bool) -> f32 {
+    txt(s, x, cy + size * 0.36, size, c, bold)
+}
+
+fn txt_right(s: &str, right: f32, cy: f32, size: f32, c: Color, bold: bool) {
+    let w = text_w(s, size, bold);
+    txt_c(s, right - w, cy, size, c, bold);
+}
+
+// ---------- shapes ----------
+
+fn rrect(r: Rect, rad: f32, c: Color) {
+    let rad = rad.min(r.w / 2.0).min(r.h / 2.0).max(0.0);
+    draw_rectangle(r.x + rad, r.y, r.w - 2.0 * rad, r.h, c);
+    draw_rectangle(r.x, r.y + rad, rad, r.h - 2.0 * rad, c);
+    draw_rectangle(r.x + r.w - rad, r.y + rad, rad, r.h - 2.0 * rad, c);
+    for (cx, cy) in [
+        (r.x + rad, r.y + rad),
+        (r.x + r.w - rad, r.y + rad),
+        (r.x + rad, r.y + r.h - rad),
+        (r.x + r.w - rad, r.y + r.h - rad),
+    ] {
+        draw_circle(cx, cy, rad, c);
+    }
+}
+
+fn dashed_line(a: Vec2, b: Vec2, thick: f32, c: Color, phase: &mut f32, dash: f32) {
+    let len = a.distance(b);
+    if len < 1e-3 {
+        return;
+    }
+    let dir = (b - a) / len;
+    let mut t = 0.0;
+    while t < len {
+        let period = dash * 1.8;
+        let pos = (*phase + t) % period;
+        let step = if pos < dash { dash - pos } else { period - pos }.min(len - t);
+        if pos < dash {
+            draw_line(
+                a.x + dir.x * t,
+                a.y + dir.y * t,
+                a.x + dir.x * (t + step),
+                a.y + dir.y * (t + step),
+                thick,
+                c,
+            );
+        }
+        t += step.max(0.01);
+    }
+    *phase += len;
+}
+
+fn clicked_in(r: Rect) -> bool {
+    let (mx, my) = mouse_position();
+    r.contains(vec2(mx, my)) && is_mouse_button_pressed(MouseButton::Left)
+}
+
+fn hovered(r: Rect) -> bool {
+    let (mx, my) = mouse_position();
+    r.contains(vec2(mx, my))
+}
+
+fn button(r: Rect, label: &str, size: f32, active: bool) -> bool {
+    let col = if active {
+        ACCENT
+    } else if hovered(r) {
+        HOVER
+    } else {
+        RAISED
+    };
+    rrect(r, r.h * 0.28, col);
+    let w = text_w(label, size, true);
+    txt_c(
+        label,
+        r.x + (r.w - w) / 2.0,
+        r.y + r.h / 2.0,
+        size,
+        TEXT,
+        true,
+    );
+    clicked_in(r)
+}
+
+fn play_button(r: Rect, paused: bool) -> bool {
+    let col = if paused {
+        ACCENT
+    } else if hovered(r) {
+        HOVER
+    } else {
+        RAISED
+    };
+    rrect(r, r.h * 0.28, col);
+    let (cx, cy, s) = (r.x + r.w / 2.0, r.y + r.h / 2.0, r.h * 0.22);
+    if paused {
+        draw_triangle(
+            vec2(cx - s * 0.8, cy - s),
+            vec2(cx - s * 0.8, cy + s),
+            vec2(cx + s, cy),
+            TEXT,
+        );
+    } else {
+        draw_rectangle(cx - s * 0.85, cy - s, s * 0.6, s * 2.0, TEXT);
+        draw_rectangle(cx + s * 0.25, cy - s, s * 0.6, s * 2.0, TEXT);
+    }
+    clicked_in(r)
+}
+
+/// Horizontal bar, `t` in [0,1].
+fn bar(r: Rect, t: f32, c: Color) {
+    rrect(r, r.h / 2.0, RAISED);
+    let w = r.w * t.clamp(0.0, 1.0);
+    if w > 1.0 {
+        rrect(Rect::new(r.x, r.y, w.max(r.h), r.h), r.h / 2.0, c);
+    }
+}
+
+// ---------- number formatting ----------
+
+fn compact(v: f32) -> String {
+    let a = v.abs();
+    if a >= 1e6 {
+        format!("{:.2}M", v / 1e6)
+    } else if a >= 1e4 {
+        format!("{:.0}k", v / 1e3)
+    } else if a >= 1e3 {
+        format!("{:.1}k", v / 1e3)
+    } else if a >= 100.0 {
+        format!("{v:.0}")
+    } else if a >= 10.0 {
+        format!("{v:.1}")
+    } else if a >= 1.0 || a == 0.0 {
+        format!("{v:.2}")
+    } else if a >= 0.01 {
+        format!("{v:.3}")
+    } else {
+        format!("{v:.4}")
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Unit {
+    Number,
+    Count,
+    Percent,
+}
+
+fn fmt_unit(v: f32, unit: Unit) -> String {
+    match unit {
+        Unit::Number => compact(v),
+        Unit::Count if v.abs() < 1000.0 => format!("{v:.0}"),
+        Unit::Count => compact(v),
+        Unit::Percent if v.abs() < 0.1 && v != 0.0 => format!("{:.1}%", v * 100.0),
+        Unit::Percent => format!("{:.0}%", v * 100.0),
+    }
+}
+
+// ---------- charts ----------
+
+struct Series {
+    name: &'static str,
+    color: Color,
+    dashed: bool,
+    get: fn(&Window) -> Option<f32>,
+}
+
+struct Chart {
+    title: &'static str,
+    /// One line under the title saying how to read it.
+    hint: &'static str,
+    unit: Unit,
+    series: Vec<Series>,
+}
+
+fn s(name: &'static str, color: Color, get: fn(&Window) -> Option<f32>) -> Series {
+    Series {
+        name,
+        color,
+        dashed: false,
+        get,
+    }
+}
+fn dashed(name: &'static str, color: Color, get: fn(&Window) -> Option<f32>) -> Series {
+    Series {
+        name,
+        color,
+        dashed: true,
+        get,
+    }
+}
+fn chart(title: &'static str, hint: &'static str, unit: Unit, series: Vec<Series>) -> Chart {
+    Chart {
+        title,
+        hint,
+        unit,
+        series,
+    }
+}
+
+fn charts(tab: Tab) -> Vec<Chart> {
+    use Unit::*;
+    match tab {
+        Tab::Overview => vec![
+            chart(
+                "Population",
+                "Living agents",
+                Count,
+                vec![s("agents", BLUE, |w| Some(w.population as f32))],
+            ),
+            chart(
+                "Food choice",
+                "Above the dashed line = they prefer the edible colour",
+                Percent,
+                vec![
+                    s("edible meals", GREEN, |w| Some(w.accuracy)),
+                    dashed("colour-blind", DIM, |w| Some(w.edible_share)),
+                ],
+            ),
+            chart(
+                "Generation",
+                "Mean and deepest generation alive",
+                Number,
+                vec![
+                    s("mean", VIOLET, |w| Some(w.mean_generation)),
+                    dashed("max", FAINT, |w| Some(w.max_generation as f32)),
+                ],
+            ),
+            chart(
+                "Energy",
+                "Mean energy of the living",
+                Number,
+                vec![s("energy", AMBER, |w| Some(w.mean_energy))],
+            ),
+            chart(
+                "Births and deaths",
+                "Per 500 ticks; reseeds = random newcomers",
+                Count,
+                vec![
+                    s("births", GREEN, |w| Some(w.births as f32)),
+                    s("deaths", RED, |w| Some(w.deaths as f32)),
+                    dashed("reseeds", DIM, |w| Some(w.reseeds as f32)),
+                ],
+            ),
+            chart(
+                "Founder lineages",
+                "Random ancestors that still have descendants",
+                Count,
+                vec![s("lineages", PINK, |w| Some(w.lineages as f32))],
+            ),
+        ],
+        Tab::Learning => vec![
+            chart(
+                "Learning from experience",
+                "Later meals better than the first 5 = learning in life",
+                Percent,
+                vec![
+                    s("experienced", GREEN, |w| w.accuracy_experienced),
+                    s("first meals", BLUE, |w| w.accuracy_novice),
+                    dashed("colour-blind", DIM, |w| Some(w.edible_share)),
+                ],
+            ),
+            chart(
+                "Right after a colour flip",
+                "First fifth of each colour period (flips on only)",
+                Percent,
+                vec![
+                    s("after flip", AMBER, |w| w.accuracy_post_flip),
+                    dashed("all meals", DIM, |w| Some(w.accuracy)),
+                ],
+            ),
+            chart(
+                "Synapse turnover",
+                "Per agent per 1000 ticks",
+                Number,
+                vec![
+                    s("grown", GREEN, |w| Some(w.synapses_grown_rate)),
+                    s("pruned", RED, |w| Some(w.synapses_pruned_rate)),
+                ],
+            ),
+            chart(
+                "Learning rate (gene)",
+                "How strongly dopamine changes synapses",
+                Number,
+                vec![s("learning rate", VIOLET, |w| Some(w.mean_learning_rate))],
+            ),
+            chart(
+                "Growth rate (gene)",
+                "How fast new synapses sprout",
+                Number,
+                vec![s("growth rate", PINK, |w| Some(w.mean_growth_rate))],
+            ),
+            chart(
+                "Mutation rate (gene)",
+                "How much children differ from parents",
+                Number,
+                vec![s("mutation rate", AMBER, |w| Some(w.mean_mutation_rate))],
+            ),
+        ],
+        Tab::Reproduction => vec![
+            chart(
+                "Passed on their genes",
+                "Share of the dead that had at least one child",
+                Percent,
+                vec![s("had a child", GREEN, |w| w.reproduced_share)],
+            ),
+            chart(
+                "Children per dead agent",
+                "Mean number of children over a whole life",
+                Number,
+                vec![s("children", BLUE, |w| w.children_per_death)],
+            ),
+            chart(
+                "Cause of death",
+                "Old age vs starvation",
+                Percent,
+                vec![
+                    s("starved", RED, |w| w.old_age_share.map(|x| 1.0 - x)),
+                    s("old age", BLUE, |w| w.old_age_share),
+                ],
+            ),
+            chart(
+                "Lifespan",
+                "Mean age at death, in ticks",
+                Number,
+                vec![s("lifespan", VIOLET, |w| {
+                    (w.deaths > 0).then_some(w.mean_lifespan)
+                })],
+            ),
+            chart(
+                "Energy to reproduce (gene)",
+                "Energy an agent waits for before having a child",
+                Number,
+                vec![s("threshold", AMBER, |w| Some(w.mean_repro_energy))],
+            ),
+            chart(
+                "Energy given to a child (gene)",
+                "Share of the parent's energy",
+                Percent,
+                vec![s("child share", PINK, |w| Some(w.mean_child_share))],
+            ),
+            chart(
+                "Biggest family",
+                "Share of the population from one founder",
+                Percent,
+                vec![s("biggest lineage", GREEN, |w| Some(w.top_lineage_share))],
+            ),
+        ],
+        Tab::Brain => vec![
+            chart(
+                "Neurons",
+                "Mean and biggest brain",
+                Number,
+                vec![
+                    s("mean", PINK, |w| Some(w.mean_neurons)),
+                    dashed("max", FAINT, |w| Some(w.max_neurons as f32)),
+                ],
+            ),
+            chart(
+                "Synapses",
+                "Mean per agent",
+                Number,
+                vec![s("synapses", GREEN, |w| Some(w.mean_synapses))],
+            ),
+            chart(
+                "Hidden neuron types",
+                "Kinds of neurons that are neither eyes nor wheels",
+                Number,
+                vec![s("types", VIOLET, |w| Some(w.mean_hidden_types))],
+            ),
+            chart(
+                "Energy spent on the brain",
+                "Neurons, synapses and spikes vs living and moving",
+                Percent,
+                vec![s("brain", AMBER, |w| Some(w.brain_energy_share))],
+            ),
+            chart(
+                "Firing rate",
+                "Spikes per neuron per tick",
+                Number,
+                vec![s("rate", BLUE, |w| Some(w.mean_firing_rate))],
+            ),
+            chart(
+                "Inhibitory neurons",
+                "Share of neurons that calm others down",
+                Percent,
+                vec![s("inhibitory", RED, |w| Some(w.inhibitory_share))],
+            ),
+        ],
+        Tab::Agent => Vec::new(),
+    }
+}
+
+fn draw_chart(r: Rect, c: &Chart, h: &[Window], u: f32) {
+    rrect(r, u * 0.45, CARD);
+    let pad = u * 0.6;
+    let title = u * 0.72;
+    let small = (u * 0.55).max(9.5);
+    let mut y = r.y + pad + title * 0.5;
+    txt_c(c.title, r.x + pad, y, title, TEXT, true);
+    let latest = |sr: &Series| h.iter().rev().find_map(|w| (sr.get)(w));
+    if c.series.len() == 1 {
+        if let Some(v) = latest(&c.series[0]) {
+            txt_right(
+                &fmt_unit(v, c.unit),
+                r.x + r.w - pad,
+                y,
+                title,
+                c.series[0].color,
+                true,
+            );
+        }
+    }
+    y += title * 0.5 + small * 0.9;
+    txt_c(c.hint, r.x + pad, y, small, DIM, false);
+    if c.series.len() > 1 {
+        y += small * 1.5;
+        let mut x = r.x + pad;
+        for sr in &c.series {
+            let v = latest(sr)
+                .map(|v| fmt_unit(v, c.unit))
+                .unwrap_or("–".into());
+            let label = format!("{} {v}", sr.name);
+            let w = text_w(&label, small, false) + small * 1.0;
+            if x + w > r.x + r.w - pad {
+                break;
+            }
+            if sr.dashed {
+                draw_line(x, y, x + small * 0.7, y, 2.0, sr.color);
+            } else {
+                draw_circle(x + small * 0.35, y, small * 0.3, sr.color);
+            }
+            txt_c(&label, x + small * 1.0, y, small, TEXT, false);
+            x += w + small * 1.2;
+        }
+    }
+    let area_top = y + small * 2.0;
+    let area = Rect::new(
+        r.x + pad,
+        area_top,
+        r.w - 2.0 * pad,
+        r.y + r.h - pad - small * 1.3 - area_top,
+    );
+    if area.h < u * 1.5 {
+        return;
+    }
+    if h.len() < 2 {
+        txt_c(
+            "Graphs fill in after a few hundred ticks.",
+            area.x,
+            area.y + area.h / 2.0,
+            small,
+            DIM,
+            false,
+        );
+        return;
+    }
+
+    // Scale.
+    let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+    for sr in &c.series {
+        for v in h.iter().filter_map(|w| (sr.get)(w)) {
+            if v.is_finite() {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
+        }
+    }
+    if lo > hi {
+        (lo, hi) = (0.0, 1.0);
+    }
+    if c.unit == Unit::Percent {
+        lo = 0.0;
+        hi = if hi <= 0.5 {
+            (hi * 1.15).max(0.05)
+        } else {
+            1.0
+        };
+    } else {
+        lo = lo.min(0.0);
+        hi = if hi > lo { hi * 1.1 } else { lo + 1.0 };
+    }
+    let to_y = |v: f32| area.y + area.h * (1.0 - ((v - lo) / (hi - lo)).clamp(0.0, 1.0));
+    let n = h.len();
+    let to_x = |i: usize| area.x + area.w * i as f32 / (n - 1) as f32;
+
+    // Grid.
+    for k in 0..=2 {
+        let v = lo + (hi - lo) * k as f32 / 2.0;
+        let gy = to_y(v);
+        draw_line(area.x, gy, area.x + area.w, gy, 1.0, alpha(TEXT, 0.06));
+        let label = fmt_unit(v, c.unit);
+        txt(
+            &label,
+            area.x + 2.0,
+            gy - small * 0.25,
+            small * 0.85,
+            FAINT,
+            false,
+        );
+    }
+    let t0 = h[0].tick as f32;
+    let t1 = h[n - 1].tick as f32;
+    txt(
+        &format!("tick {}", compact(t0)),
+        area.x,
+        r.y + r.h - pad * 0.7,
+        small * 0.85,
+        FAINT,
+        false,
+    );
+    let end = format!("tick {}", compact(t1));
+    txt(
+        &end,
+        area.x + area.w - text_w(&end, small * 0.85, false),
+        r.y + r.h - pad * 0.7,
+        small * 0.85,
+        FAINT,
+        false,
+    );
+
+    // Series, drawn back to front so the first one is on top. Each is
+    // drawn raw (faint) and smoothed (solid); gaps are bridged.
+    let thick = (u * 0.1).max(1.5);
+    let base = to_y(lo);
+    let k = (n / 90).max(1);
+    for (si, sr) in c.series.iter().enumerate().rev() {
+        let raw: Vec<Option<f32>> = h
+            .iter()
+            .map(|w| (sr.get)(w).filter(|v| v.is_finite()))
+            .collect();
+        let smooth: Vec<Option<f32>> = (0..n)
+            .map(|i| {
+                raw[i]?;
+                let (a, b) = (i.saturating_sub(k), (i + k).min(n - 1));
+                let (sum, cnt) = raw[a..=b]
+                    .iter()
+                    .flatten()
+                    .fold((0.0, 0), |(s, c), v| (s + v, c + 1));
+                Some(sum / cnt as f32)
+            })
+            .collect();
+        let pts = |vals: &[Option<f32>]| -> Vec<Vec2> {
+            vals.iter()
+                .enumerate()
+                .filter_map(|(i, v)| v.map(|v| vec2(to_x(i), to_y(v))))
+                .collect()
+        };
+        let sm = pts(&smooth);
+        if si == 0 && !sr.dashed {
+            let fill = alpha(sr.color, 0.12);
+            for p in sm.windows(2) {
+                draw_triangle(p[0], p[1], vec2(p[1].x, base), fill);
+                draw_triangle(p[0], vec2(p[1].x, base), vec2(p[0].x, base), fill);
+            }
+        }
+        if sr.dashed {
+            let mut phase = 0.0;
+            for p in sm.windows(2) {
+                dashed_line(p[0], p[1], thick * 0.8, sr.color, &mut phase, u * 0.3);
+            }
+            continue;
+        }
+        if k > 1 {
+            for p in pts(&raw).windows(2) {
+                draw_line(p[0].x, p[0].y, p[1].x, p[1].y, 1.0, alpha(sr.color, 0.25));
+            }
+        }
+        for p in sm.windows(2) {
+            draw_line(p[0].x, p[0].y, p[1].x, p[1].y, thick, sr.color);
+        }
+        if let Some(p) = sm.last() {
+            draw_circle(p.x, p.y, thick * 1.8, sr.color);
+        }
+    }
+}
+
+// ---------- app ----------
+
 #[derive(PartialEq, Clone, Copy)]
 enum Tab {
+    Agent,
+    Overview,
+    Learning,
+    Reproduction,
     Brain,
-    Graphs,
 }
+
+const TABS: [(Tab, &str); 5] = [
+    (Tab::Agent, "Agent"),
+    (Tab::Overview, "Overview"),
+    (Tab::Learning, "Learning"),
+    (Tab::Reproduction, "Offspring"),
+    (Tab::Brain, "Brains"),
+];
 
 struct App {
     world: World,
@@ -35,10 +716,13 @@ struct App {
     selected: Option<u64>,
     history: Vec<Window>,
     tab: Tab,
+    show_world: bool,
     save_path: Option<PathBuf>,
     last_save: f64,
     toast: Option<(String, f64)>,
     steps_per_sec: f32,
+    scroll: f32,
+    drag_y: Option<f32>,
 }
 
 fn window_conf() -> Conf {
@@ -111,17 +795,30 @@ impl App {
                 "New world: tap an agent to see its brain".to_owned(),
             ),
         };
+        // EVOBRAIN_TAB / EVOBRAIN_WORLD=off: start on a given page (handy for previews).
+        let tab = std::env::var("EVOBRAIN_TAB")
+            .ok()
+            .and_then(|t| {
+                TABS.iter()
+                    .find(|(_, n)| n.eq_ignore_ascii_case(&t))
+                    .map(|(t, _)| *t)
+            })
+            .unwrap_or(Tab::Agent);
+        let show_world = std::env::var("EVOBRAIN_WORLD").map_or(true, |v| v != "off");
         App {
             world,
             speed: 2,
             paused: false,
             selected: None,
             history,
-            tab: Tab::Brain,
+            tab,
+            show_world,
             save_path,
             last_save: get_time(),
             toast: Some((toast, get_time())),
             steps_per_sec: 0.0,
+            scroll: 0.0,
+            drag_y: None,
         }
     }
 
@@ -148,6 +845,11 @@ impl App {
         self.toast = Some((s.to_owned(), get_time()));
     }
 
+    fn selected_agent(&self) -> Option<&Agent> {
+        self.selected
+            .and_then(|id| self.world.agents.iter().find(|a| a.id == id))
+    }
+
     fn simulate(&mut self) {
         if self.paused {
             self.steps_per_sec = 0.0;
@@ -155,7 +857,13 @@ impl App {
         }
         let start = get_time();
         let (steps, _) = SPEEDS[self.speed];
-        let budget = if steps == 0 { 0.014 } else { 0.025 };
+        // With the world hidden, Max speed gives the simulation most of the
+        // frame: the screen then refreshes ~10 times per second.
+        let budget = match (steps, self.show_world) {
+            (0, true) => 0.014,
+            (0, false) => 0.09,
+            _ => 0.025,
+        };
         let mut done = 0u32;
         loop {
             if steps != 0 && done >= steps {
@@ -184,142 +892,203 @@ impl App {
     }
 }
 
-// ---------- tiny immediate-mode UI ----------
+// ---------- world ----------
 
-fn text(s: &str, x: f32, y: f32, size: f32, c: Color) {
-    draw_text(s, x, y, size, c);
-}
-
-fn button(r: Rect, label: &str, size: f32, active: bool) -> bool {
-    let (mx, my) = mouse_position();
-    let hover = r.contains(vec2(mx, my));
-    let col = if active {
-        Color::new(0.25, 0.45, 0.70, 1.0)
-    } else if hover {
-        Color::new(0.24, 0.26, 0.32, 1.0)
+/// Agent colour from brain size: green (smallest) → blue → pink (biggest).
+fn brain_colour(t: f32) -> Color {
+    let (a, b, c) = (rgb(0x4ade80), rgb(0x60a5fa), rgb(0xe879f9));
+    if t < 0.5 {
+        mix(a, b, t * 2.0)
     } else {
-        BUTTON
-    };
-    draw_rectangle(r.x, r.y, r.w, r.h, col);
-    let m = measure_text(label, None, size as u16, 1.0);
-    text(
-        label,
-        r.x + (r.w - m.width) / 2.0,
-        r.y + (r.h + m.height) / 2.0,
-        size,
-        TEXT,
-    );
-    hover && is_mouse_button_pressed(MouseButton::Left)
-}
-
-fn plot(
-    r: Rect,
-    title: &str,
-    values: &[f32],
-    lo: f32,
-    hi: f32,
-    col: Color,
-    size: f32,
-    reference: Option<f32>,
-) {
-    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.08, 0.09, 0.11, 1.0));
-    let last = values.last().copied().unwrap_or(0.0);
-    let shown = if last != 0.0 && last.abs() < 0.1 {
-        format!("{last:.4}")
-    } else {
-        format!("{last:.2}")
-    };
-    text(
-        &format!("{title}: {shown}"),
-        r.x + 6.0,
-        r.y + size,
-        size * 0.85,
-        DIM,
-    );
-    let top = r.y + size * 1.3;
-    let h = r.h - size * 1.3 - 4.0;
-    let (lo, hi) = if hi - lo < 1e-6 {
-        (lo, lo + 1.0)
-    } else {
-        (lo, hi)
-    };
-    let to_y = |v: f32| top + h * (1.0 - ((v - lo) / (hi - lo)).clamp(0.0, 1.0));
-    if let Some(rv) = reference {
-        let y = to_y(rv);
-        draw_line(r.x, y, r.x + r.w, y, 1.0, Color::new(1.0, 1.0, 1.0, 0.15));
+        mix(b, c, (t - 0.5) * 2.0)
     }
-    if values.len() >= 2 {
-        let dx = r.w / (values.len() - 1) as f32;
-        for i in 1..values.len() {
+}
+
+fn draw_world(app: &mut App, r: Rect, u: f32) {
+    let w = &app.world;
+    let s = (r.w / w.cfg.width).min(r.h / w.cfg.height);
+    let (ww, wh) = (w.cfg.width * s, w.cfg.height * s);
+    let ox = r.x + (r.w - ww) / 2.0;
+    let oy = r.y + (r.h - wh) / 2.0;
+    draw_rectangle(r.x, r.y, r.w, r.h, BG);
+    draw_rectangle(ox, oy, ww, wh, WORLD_BG);
+    // Faint grid, for a sense of scale and motion.
+    let step = 100.0 * s;
+    let grid = alpha(TEXT, 0.035);
+    let mut gx = ox + step;
+    while gx < ox + ww - 1.0 {
+        draw_line(gx, oy, gx, oy + wh, 1.0, grid);
+        gx += step;
+    }
+    let mut gy = oy + step;
+    while gy < oy + wh - 1.0 {
+        draw_line(ox, gy, ox + ww, gy, 1.0, grid);
+        gy += step;
+    }
+
+    // Food: edible = solid with a glow, poison = ring.
+    let fr = (2.4 * s).max(1.8);
+    for f in &w.food {
+        let c = if f.kind == 0 { COLOUR_A } else { COLOUR_B };
+        let (x, y) = (ox + f.x * s, oy + f.y * s);
+        if f.kind == w.good_kind {
+            draw_circle(x, y, fr, c);
+        } else {
+            draw_circle_lines(x, y, fr * 0.9, (fr * 0.45).max(1.0), alpha(c, 0.8));
+        }
+    }
+
+    let ar = (5.6 * s).max(4.0);
+    let min_n = w.agents.iter().map(|a| a.brain.len()).min().unwrap_or(0) as f32;
+    let max_n = w.agents.iter().map(|a| a.brain.len()).max().unwrap_or(1) as f32;
+    let sel = app.selected_agent().map(|a| (a.id, a.founder));
+    let time = get_time() as f32;
+
+    // Selected agent's field of view, under everything else.
+    if let Some(a) = app.selected_agent() {
+        let (x, y) = (ox + a.x * s, oy + a.y * s);
+        let range = w.cfg.eye_range * s;
+        let segs = 24;
+        let cone = alpha(SELECT, 0.06);
+        for k in 0..segs {
+            let a0 =
+                a.heading - w.cfg.eye_half_fov + 2.0 * w.cfg.eye_half_fov * k as f32 / segs as f32;
+            let a1 = a0 + 2.0 * w.cfg.eye_half_fov / segs as f32;
+            draw_triangle(
+                vec2(x, y),
+                vec2(x + a0.cos() * range, y + a0.sin() * range),
+                vec2(x + a1.cos() * range, y + a1.sin() * range),
+                cone,
+            );
+        }
+        for side in [-1.0, 1.0] {
+            let ang = a.heading + side * w.cfg.eye_half_fov;
             draw_line(
-                r.x + dx * (i - 1) as f32,
-                to_y(values[i - 1]),
-                r.x + dx * i as f32,
-                to_y(values[i]),
-                2.0,
-                col,
+                x,
+                y,
+                x + ang.cos() * range,
+                y + ang.sin() * range,
+                1.0,
+                alpha(SELECT, 0.35),
             );
         }
     }
-}
 
-// ---------- drawing ----------
-
-fn draw_world(app: &mut App, r: Rect) {
-    let w = &app.world;
-    let s = (r.w / w.cfg.width).min(r.h / w.cfg.height);
-    let ox = r.x + (r.w - w.cfg.width * s) / 2.0;
-    let oy = r.y + (r.h - w.cfg.height * s) / 2.0;
-    draw_rectangle(
-        ox,
-        oy,
-        w.cfg.width * s,
-        w.cfg.height * s,
-        Color::new(0.03, 0.04, 0.05, 1.0),
-    );
-    let fr = (2.2 * s).max(1.5);
-    for f in &w.food {
-        let c = if f.kind == 0 { COLOUR_A } else { COLOUR_B };
-        draw_circle(ox + f.x * s, oy + f.y * s, fr, c);
-    }
-    let ar = (4.5 * s).max(3.0);
-    let min_n = w.agents.iter().map(|a| a.brain.len()).min().unwrap_or(0) as f32;
-    let max_n = w.agents.iter().map(|a| a.brain.len()).max().unwrap_or(1) as f32;
     for a in &w.agents {
-        let x = ox + a.x * s;
-        let y = oy + a.y * s;
-        // Colour: brain size (small = grey-green, big = magenta).
+        let (x, y) = (ox + a.x * s, oy + a.y * s);
         let t = if max_n > min_n {
             (a.brain.len() as f32 - min_n) / (max_n - min_n)
         } else {
             0.5
         };
-        let c = Color::new(0.5 + 0.5 * t, 0.85 - 0.5 * t, 0.55 + 0.4 * t, 1.0);
-        draw_circle(x, y, ar, c);
-        draw_line(
-            x,
-            y,
-            x + a.heading.cos() * ar * 1.8,
-            y + a.heading.sin() * ar * 1.8,
-            2.0,
-            WHITE,
-        );
-        if Some(a.id) == app.selected {
-            draw_circle_lines(x, y, ar * 2.2, 2.0, YELLOW);
-            let range = w.cfg.eye_range * s;
-            for side in [-1.0, 1.0] {
-                let ang = a.heading + side * w.cfg.eye_half_fov;
-                draw_line(
-                    x,
-                    y,
-                    x + ang.cos() * range,
-                    y + ang.sin() * range,
-                    1.0,
-                    Color::new(1.0, 1.0, 0.3, 0.4),
-                );
+        let energy = (a.energy / w.cfg.max_energy).clamp(0.0, 1.0);
+        // Starving agents fade a little.
+        let body = mix(brain_colour(t), WORLD_BG, 0.3 * (1.0 - energy));
+        // Same family as the followed agent.
+        if let Some((id, founder)) = sel {
+            if a.founder == founder && a.id != id {
+                draw_circle_lines(x, y, ar * 1.7, 1.2, alpha(SELECT, 0.45));
             }
         }
+        // Flash in the colour just tasted.
+        for k in 0..2 {
+            let tv = a.taste[k];
+            if tv > 0.3 {
+                let c = if k == 0 { COLOUR_A } else { COLOUR_B };
+                draw_circle_lines(x, y, ar * (1.3 + (1.0 - tv) * 1.6), 1.5, alpha(c, tv));
+            }
+        }
+        // Body with a nose pointing where it goes.
+        let (hc, hs) = (a.heading.cos(), a.heading.sin());
+        let side = |ang: f32| {
+            let h = a.heading + ang;
+            vec2(x + h.cos() * ar * 0.8, y + h.sin() * ar * 0.8)
+        };
+        draw_triangle(
+            vec2(x + hc * ar * 1.9, y + hs * ar * 1.9),
+            side(0.75),
+            side(-0.75),
+            body,
+        );
+        draw_circle(x, y, ar, body);
+        draw_circle_lines(x, y, ar, 1.0, alpha(WHITE, 0.35));
+        draw_circle(
+            x + hc * ar * 0.4,
+            y + hs * ar * 0.4,
+            ar * 0.28,
+            alpha(WHITE, 0.75),
+        );
+        if Some(a.id) == sel.map(|s| s.0) {
+            let pulse = ar * (2.2 + 0.25 * (time * 4.0).sin());
+            draw_circle_lines(x, y, pulse, 2.0, SELECT);
+        }
     }
+
+    // Overlay: what is edible, and when it flips.
+    let size = u * 0.62;
+    let edible = if w.good_kind == 0 { COLOUR_A } else { COLOUR_B };
+    let flips = w.cfg.flip_period > 0;
+    let label = if flips {
+        let left = w.cfg.flip_period - w.tick % w.cfg.flip_period;
+        format!("Edible   ·   flips in {left}")
+    } else {
+        "Edible   ·   never flips".to_owned()
+    };
+    let chip = Rect::new(
+        ox + u * 0.4,
+        oy + u * 0.4,
+        text_w(&label, size, true) + u * 1.6,
+        u * 1.3,
+    );
+    rrect(chip, chip.h / 2.0, alpha(PANEL, 0.85));
+    draw_circle(chip.x + u * 0.6, chip.y + chip.h / 2.0, u * 0.25, edible);
+    txt_c(
+        &label,
+        chip.x + u * 1.05,
+        chip.y + chip.h / 2.0,
+        size,
+        TEXT,
+        true,
+    );
+    if flips {
+        let t = (w.tick % w.cfg.flip_period) as f32 / w.cfg.flip_period as f32;
+        bar(
+            Rect::new(
+                chip.x + u * 0.5,
+                chip.y + chip.h - u * 0.22,
+                chip.w - u,
+                u * 0.12,
+            ),
+            t,
+            edible,
+        );
+    }
+    // Legend.
+    let leg = (u * 0.55).max(9.5);
+    let ly = oy + wh - u * 1.05;
+    let lw = text_w("edible", leg, false)
+        + text_w("poison", leg, false)
+        + text_w("small → big brain", leg, false)
+        + u * 5.4;
+    rrect(
+        Rect::new(ox + u * 0.4, ly - u * 0.6, lw, u * 1.2),
+        u * 0.6,
+        alpha(PANEL, 0.85),
+    );
+    let mut lx = ox + u * 0.9;
+    draw_circle(lx, ly, fr, edible);
+    lx += u * 0.5;
+    lx += txt_c("edible", lx, ly, leg, DIM, false) + u * 0.7;
+    let poison = if w.good_kind == 0 { COLOUR_B } else { COLOUR_A };
+    draw_circle_lines(lx, ly, fr * 0.9, (fr * 0.45).max(1.0), poison);
+    lx += u * 0.5;
+    lx += txt_c("poison", lx, ly, leg, DIM, false) + u * 0.7;
+    for (k, t) in [0.0, 0.5, 1.0].iter().enumerate() {
+        draw_circle(lx + k as f32 * u * 0.45, ly, u * 0.18, brain_colour(*t));
+    }
+    lx += u * 1.4;
+    txt_c("small → big brain", lx, ly, leg, DIM, false);
+
     // Tap to select the nearest agent.
     if is_mouse_button_pressed(MouseButton::Left) {
         let (mx, my) = mouse_position();
@@ -335,92 +1104,179 @@ fn draw_world(app: &mut App, r: Rect) {
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1));
             let reach = (ar * 6.0).max(screen_width().min(screen_height()) * 0.05);
-            app.selected = best.filter(|b| b.1 < reach * reach).map(|b| b.0);
+            let pick = best.filter(|b| b.1 < reach * reach).map(|b| b.0);
+            if pick.is_some() {
+                app.tab = Tab::Agent;
+            }
+            app.selected = pick;
         }
     }
 }
 
-fn draw_brain(app: &App, r: Rect, u: f32) {
-    let size = u * 0.8;
-    let Some(a) = app
-        .selected
-        .and_then(|id| app.world.agents.iter().find(|a| a.id == id))
-    else {
-        text(
-            "Tap an agent to see its brain.",
-            r.x + u * 0.5,
-            r.y + u * 1.2,
-            size,
-            DIM,
-        );
-        text(
-            "Agent colour = brain size (green smallest, pink biggest).",
-            r.x + u * 0.5,
-            r.y + u * 2.3,
-            size,
-            DIM,
-        );
-        if app.selected.is_some() {
-            text(
-                "(The agent you followed has died.)",
-                r.x + u * 0.5,
-                r.y + u * 3.4,
-                size,
-                DIM,
-            );
+// ---------- agent panel ----------
+
+fn draw_agent(app: &mut App, r: Rect, u: f32) {
+    let size = u * 0.72;
+    let pad = u * 0.6;
+    let Some(a) = app.selected_agent() else {
+        let mut y = r.y + u * 1.2;
+        let msg = if !app.show_world {
+            "The world is hidden. Pick an agent to follow:"
+        } else if app.selected.is_some() {
+            "The agent you followed has died. Tap another one,"
+        } else {
+            "Tap an agent in the world to see its brain,"
+        };
+        txt_c(msg, r.x + pad, y, size, TEXT, false);
+        y += u * 1.2;
+        if app.show_world {
+            txt_c("or pick one:", r.x + pad, y, size, DIM, false);
+            y += u * 1.2;
+        }
+        let bw = ((r.w - 3.0 * pad) / 2.0).min(u * 9.0);
+        let b1 = Rect::new(r.x + pad, y, bw, u * 1.8);
+        let b2 = Rect::new(r.x + pad * 2.0 + bw, y, bw, u * 1.8);
+        let oldest = app
+            .world
+            .agents
+            .iter()
+            .max_by_key(|a| (a.age, a.id))
+            .map(|a| a.id);
+        let parent = app
+            .world
+            .agents
+            .iter()
+            .max_by_key(|a| (a.children, a.id))
+            .map(|a| a.id);
+        if button(b1, "Oldest", size, false) {
+            app.selected = oldest;
+        }
+        if button(b2, "Most children", size, false) {
+            app.selected = parent;
         }
         return;
     };
+    let cfg = &app.world.cfg;
     let b = &a.brain;
-    let lines = [
+
+    // Header card.
+    let card = Rect::new(r.x + pad, r.y + pad * 0.5, r.w - 2.0 * pad, u * 5.4);
+    rrect(card, u * 0.45, CARD);
+    let x0 = card.x + pad;
+    let mut y = card.y + u * 0.95;
+    txt_c(&format!("Agent #{}", a.id), x0, y, u * 0.85, TEXT, true);
+    let meals = a.ate_good + a.ate_bad;
+    let right = if meals > 0 {
         format!(
-            "Agent #{}  gen {}  age {}  children {}",
-            a.id, a.generation, a.age, a.children
-        ),
-        format!(
-            "Energy {:.0}  ate good {}  bad {}  dopamine {:+.2}",
-            a.energy, a.ate_good, a.ate_bad, b.dopamine
-        ),
-        format!(
-            "{} neurons ({} hidden types)  {} synapses  grown {}  pruned {}",
-            b.len(),
-            a.genome.hidden_types(),
-            b.synapse_count(),
-            b.synapses_grown,
-            b.synapses_pruned
-        ),
-    ];
-    for (i, l) in lines.iter().enumerate() {
-        text(
-            l,
-            r.x + u * 0.5,
-            r.y + u * (1.0 + 1.0 * i as f32),
-            size,
-            TEXT,
-        );
+            "{} good · {} bad meals ({:.0}%)",
+            a.ate_good,
+            a.ate_bad,
+            100.0 * a.ate_good as f32 / meals as f32
+        )
+    } else {
+        "no meals yet".to_owned()
+    };
+    txt_right(&right, card.x + card.w - pad, y, size * 0.9, DIM, false);
+    y += u * 1.1;
+    let info = format!(
+        "gen {}  ·  age {}  ·  {} children  ·  family of founder #{}",
+        a.generation, a.age, a.children, a.founder
+    );
+    txt_c(&info, x0, y, size * 0.9, DIM, false);
+    y += u * 1.1;
+    let label_w = u * 4.2;
+    let bw = card.w - 2.0 * pad - label_w - u * 3.0;
+    txt_c("Energy", x0, y, size * 0.9, TEXT, false);
+    bar(
+        Rect::new(x0 + label_w, y - u * 0.18, bw, u * 0.36),
+        a.energy / cfg.max_energy,
+        AMBER,
+    );
+    txt_right(
+        &format!("{:.0}", a.energy),
+        card.x + card.w - pad,
+        y,
+        size * 0.9,
+        AMBER,
+        true,
+    );
+    y += u * 0.95;
+    txt_c("Dopamine", x0, y, size * 0.9, TEXT, false);
+    let dr = Rect::new(x0 + label_w, y - u * 0.18, bw, u * 0.36);
+    rrect(dr, dr.h / 2.0, RAISED);
+    let d = b.dopamine.clamp(-1.0, 1.0);
+    let mid = dr.x + dr.w / 2.0;
+    let dw = dr.w / 2.0 * d.abs();
+    if dw > 0.5 {
+        let (x, c) = if d > 0.0 {
+            (mid, GREEN)
+        } else {
+            (mid - dw, RED)
+        };
+        rrect(Rect::new(x, dr.y, dw, dr.h), dr.h / 2.0, c);
     }
-    let top = r.y + u * 3.6;
-    let area = Rect::new(r.x + u, top, r.w - 2.0 * u, r.h - (top - r.y) - u * 2.6);
+    draw_line(mid, dr.y - 2.0, mid, dr.y + dr.h + 2.0, 1.0, DIM);
+    txt_right(
+        &format!("{:+.2}", b.dopamine),
+        card.x + card.w - pad,
+        y,
+        size * 0.9,
+        if d >= 0.0 { GREEN } else { RED },
+        true,
+    );
+    let novice = if meals < NOVICE_MEALS {
+        "  ·  still a novice eater"
+    } else {
+        ""
+    };
+    let brain_line = format!(
+        "{} neurons ({} hidden types)  ·  {} synapses  ·  +{} grown −{} pruned{novice}",
+        b.len(),
+        a.genome.hidden_types(),
+        b.synapse_count(),
+        b.synapses_grown,
+        b.synapses_pruned,
+    );
+    txt_c(
+        &brain_line,
+        r.x + pad,
+        card.y + card.h + u * 0.8,
+        size * 0.85,
+        DIM,
+        false,
+    );
+
+    // Network on the brain sheet.
+    let top = card.y + card.h + u * 1.6;
+    let area = Rect::new(r.x + pad, top, r.w - 2.0 * pad, r.y + r.h - top - u * 1.9);
+    if area.h < u * 3.0 {
+        return;
+    }
+    rrect(area, u * 0.45, alpha(CARD, 0.6));
+    let inner = Rect::new(
+        area.x + u * 0.8,
+        area.y + u * 0.8,
+        area.w - u * 1.6,
+        area.h - u * 1.6,
+    );
     let p = |i: usize| {
         let (x, y) = b.pos[i];
-        vec2(area.x + x * area.w, area.y + y * area.h)
+        vec2(inner.x + x * inner.w, inner.y + y * inner.h)
     };
     let w_max = a.genome.w_max.max(1e-3);
     for (pre, out) in b.out.iter().enumerate() {
         let exc = a.genome.types[b.ntype[pre] as usize].excitatory;
         let pa = p(pre);
+        let active = b.spiked[pre];
         for syn in out {
             let pb = p(syn.post as usize);
-            let alpha = 0.08 + 0.5 * (syn.w / w_max).min(1.0);
-            let c = if exc {
-                Color::new(0.3, 0.9, 0.5, alpha)
-            } else {
-                Color::new(1.0, 0.35, 0.35, alpha)
-            };
-            draw_line(pa.x, pa.y, pb.x, pb.y, 1.2, c);
+            let k = (syn.w / w_max).min(1.0);
+            let base = if exc { GREEN } else { RED };
+            let c = alpha(base, if active { 0.9 } else { 0.1 + 0.45 * k });
+            draw_line(pa.x, pa.y, pb.x, pb.y, 0.8 + 1.8 * k, c);
         }
     }
-    let nr = (u * 0.28).max(3.0);
+    let nr = (u * 0.3).max(3.0);
     for i in 0..b.len() {
         let role = a.genome.types[b.ntype[i] as usize].role;
         let base = match role {
@@ -431,124 +1287,124 @@ fn draw_brain(app: &App, r: Rect, u: f32) {
                     COLOUR_B
                 }
             }
-            Role::Sensor(_) => Color::new(0.7, 0.7, 1.0, 1.0),
-            Role::Motor(_) => YELLOW,
-            Role::Hidden => Color::new(0.85, 0.85, 0.85, 1.0),
+            Role::Sensor(_) => VIOLET,
+            Role::Motor(_) => AMBER,
+            Role::Hidden => rgb(0xcbd5e1),
         };
         let q = p(i);
         let lit = b.spiked[i] || b.rate[i] > 0.15;
-        let c = if lit {
-            WHITE
+        if lit {
+            draw_circle(q.x, q.y, nr * 2.4, alpha(base, 0.25));
+            draw_circle(q.x, q.y, nr * 1.2, WHITE);
         } else {
-            Color::new(base.r * 0.6, base.g * 0.6, base.b * 0.6, 1.0)
-        };
-        draw_circle(q.x, q.y, if lit { nr * 1.4 } else { nr }, c);
+            draw_circle(q.x, q.y, nr, mix(base, CARD, 0.35));
+        }
         if matches!(role, Role::Motor(_) | Role::Sensor(_)) {
-            draw_circle_lines(q.x, q.y, nr * 1.6, 1.0, base);
+            draw_circle_lines(q.x, q.y, nr * 1.7, 1.5, base);
         }
     }
-    text(
-        "Rings: blue/orange eyes, lilac hunger & taste, yellow wheels",
-        r.x + u * 0.5,
-        r.y + r.h - u * 1.2,
-        size * 0.75,
-        DIM,
-    );
-    text(
-        "Lines: green excite, red inhibit. White = firing",
-        r.x + u * 0.5,
-        r.y + r.h - u * 0.3,
-        size * 0.75,
-        DIM,
-    );
+    // Legend.
+    let ly = area.y + area.h + u * 0.9;
+    let leg = (u * 0.55).max(9.5);
+    let mut lx = r.x + pad;
+    for (c, name, ring) in [
+        (COLOUR_A, "eye", true),
+        (COLOUR_B, "eye", true),
+        (VIOLET, "hunger/taste", true),
+        (AMBER, "wheel", true),
+        (rgb(0xcbd5e1), "hidden", false),
+        (GREEN, "excites", false),
+        (RED, "inhibits", false),
+    ] {
+        let need = text_w(name, leg, false) + u * 1.2;
+        if lx + need > r.x + r.w {
+            break;
+        }
+        if name == "excites" || name == "inhibits" {
+            draw_line(lx - u * 0.2, ly, lx + u * 0.3, ly, 2.5, c);
+        } else if ring {
+            draw_circle_lines(lx, ly, u * 0.2, 1.5, c);
+        } else {
+            draw_circle(lx, ly, u * 0.18, c);
+        }
+        lx += u * 0.55;
+        lx += txt_c(name, lx, ly, leg, DIM, false) + u * 0.6;
+    }
 }
 
-fn draw_graphs(app: &App, r: Rect, u: f32) {
-    let h = &app.history;
-    let size = u * 0.8;
-    if h.len() < 2 {
-        text(
-            "Graphs appear after a few hundred ticks.",
-            r.x + u * 0.5,
-            r.y + u * 1.2,
-            size,
-            DIM,
-        );
-        return;
+// ---------- graphs ----------
+
+fn draw_graphs(app: &mut App, r: Rect, u: f32) {
+    let list = charts(app.tab);
+    let gap = u * 0.5;
+    let cols = ((r.w / (u * 14.0)).floor() as usize).clamp(1, 3);
+    let rows = list.len().div_ceil(cols);
+    let min_h = u * 9.0;
+    let ch = ((r.h - gap * (rows as f32 + 1.0)) / rows as f32).max(min_h);
+    let cw = (r.w - gap * (cols as f32 + 1.0)) / cols as f32;
+    let content = rows as f32 * (ch + gap) + gap;
+    let max_scroll = (content - r.h).max(0.0);
+
+    // Scroll with the wheel or by dragging.
+    if hovered(r) {
+        app.scroll -= mouse_wheel().1 * u * 0.5;
+        if is_mouse_button_pressed(MouseButton::Left) {
+            app.drag_y = Some(mouse_position().1);
+        }
     }
-    let series: [(&str, Vec<f32>, Option<f32>, Color); 7] = [
-        (
-            "Population",
-            h.iter().map(|w| w.population as f32).collect(),
-            None,
-            WHITE,
-        ),
-        (
-            "Good meals share",
-            h.iter().map(|w| w.accuracy).collect(),
-            None,
-            COLOUR_A,
-        ),
-        (
-            "Colour-blind would get",
-            h.iter().map(|w| w.edible_share).collect(),
-            None,
-            DIM,
-        ),
-        (
-            "Dead that had a child",
-            h.iter().map(|w| w.reproduced_share).collect(),
-            None,
-            YELLOW,
-        ),
-        (
-            "Mean neurons",
-            h.iter().map(|w| w.mean_neurons).collect(),
-            None,
-            PINK,
-        ),
-        (
-            "Mean synapses",
-            h.iter().map(|w| w.mean_synapses).collect(),
-            None,
-            GREEN,
-        ),
-        (
-            "Learning rate (gene)",
-            h.iter().map(|w| w.mean_learning_rate).collect(),
-            None,
-            ORANGE,
-        ),
-    ];
-    let cols = if r.w > r.h * 1.2 { 3 } else { 2 };
-    let rows = series.len().div_ceil(cols);
-    let gw = (r.w - u * (cols as f32 + 1.0) * 0.4) / cols as f32;
-    let gh = (r.h - u * (rows as f32 + 1.0) * 0.4) / rows as f32;
-    for (i, (name, vals, reference, col)) in series.iter().enumerate() {
-        let cx = i % cols;
-        let cy = i / cols;
-        let rect = Rect::new(
-            r.x + u * 0.4 + cx as f32 * (gw + u * 0.4),
-            r.y + u * 0.4 + cy as f32 * (gh + u * 0.4),
-            gw,
-            gh,
-        );
-        let (lo, hi) = if name.starts_with("Good meals")
-            || name.starts_with("Colour-blind")
-            || name.starts_with("Dead that")
-        {
-            (0.0, 1.0)
+    if let Some(y0) = app.drag_y {
+        if is_mouse_button_down(MouseButton::Left) {
+            let y = mouse_position().1;
+            app.scroll -= y - y0;
+            app.drag_y = Some(y);
         } else {
-            let lo = vals.iter().cloned().fold(f32::MAX, f32::min).min(0.0);
-            let hi = vals.iter().cloned().fold(f32::MIN, f32::max);
-            (lo, hi * 1.05)
-        };
-        plot(rect, name, vals, lo, hi, *col, size, *reference);
+            app.drag_y = None;
+        }
+    }
+    app.scroll = app.scroll.clamp(0.0, max_scroll);
+
+    let dpi = screen_dpi_scale();
+    let gl = unsafe { get_internal_gl() };
+    gl.quad_gl.scissor(Some((
+        (r.x * dpi) as i32,
+        (r.y * dpi) as i32,
+        (r.w * dpi) as i32,
+        (r.h * dpi) as i32,
+    )));
+    for (i, c) in list.iter().enumerate() {
+        let (cx, cy) = (i % cols, i / cols);
+        let rect = Rect::new(
+            r.x + gap + cx as f32 * (cw + gap),
+            r.y + gap + cy as f32 * (ch + gap) - app.scroll,
+            cw,
+            ch,
+        );
+        if rect.y > r.y + r.h || rect.y + rect.h < r.y {
+            continue;
+        }
+        draw_chart(rect, c, &app.history, u);
+    }
+    let gl = unsafe { get_internal_gl() };
+    gl.quad_gl.scissor(None);
+
+    // Scroll indicator.
+    if max_scroll > 0.0 {
+        let track = r.h - 2.0 * gap;
+        let th = track * r.h / content;
+        let ty = r.y + gap + (track - th) * app.scroll / max_scroll;
+        rrect(
+            Rect::new(r.x + r.w - u * 0.3, ty, u * 0.15, th),
+            u * 0.075,
+            alpha(TEXT, 0.25),
+        );
     }
 }
+
+// ---------- main ----------
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    load_fonts();
     let mut app = App::new();
     #[cfg(not(target_os = "android"))]
     prevent_quit();
@@ -558,42 +1414,63 @@ async fn main() {
         clear_background(BG);
         let (sw, sh) = (screen_width(), screen_height());
         let u = (sw.min(sh) / 30.0).clamp(14.0, 60.0);
-        let font = u * 0.85;
 
-        // --- Top bar ---
-        let bar_h = u * 2.2;
-        draw_rectangle(0.0, 0.0, sw, bar_h * 2.0, PANEL);
-        let bw = u * 4.2;
-        let bh = bar_h * 0.75;
-        let by = (bar_h - bh) / 2.0;
-        let mut x = u * 0.4;
-        let mut next = |w: f32| {
-            let r = Rect::new(x, by, w, bh);
-            x += w + u * 0.3;
-            r
-        };
-        if button(
-            next(bw),
-            if app.paused { "Play" } else { "Pause" },
-            font,
-            app.paused,
-        ) {
-            app.paused = !app.paused;
-        }
-        if button(next(bw), SPEEDS[app.speed].1, font, false) {
-            app.speed = (app.speed + 1) % SPEEDS.len();
-        }
+        // --- Top bar: controls ---
+        let bar_h = u * 2.3;
+        draw_rectangle(0.0, 0.0, sw, bar_h * 1.85, PANEL);
         let learn = app.world.cfg.flip_period > 0;
-        if button(
-            next(bw * 1.3),
+        let labels = [
+            "",
+            SPEEDS[app.speed].1,
             if learn {
                 "Colours flip"
             } else {
                 "Colours fixed"
             },
-            font,
-            learn,
-        ) {
+            if app.show_world {
+                "World on"
+            } else {
+                "World off"
+            },
+            "Save",
+            "New world",
+        ];
+        let margin = u * 0.4;
+        let mut font = u * 0.72;
+        let bh = bar_h * 0.72;
+        let natural = |f: f32| -> Vec<f32> {
+            labels
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    if i == 0 {
+                        bh * 1.3
+                    } else {
+                        text_w(l, f, true) + f * 2.0
+                    }
+                })
+                .collect()
+        };
+        let mut widths = natural(font);
+        let total = |w: &[f32]| w.iter().sum::<f32>() + margin * (w.len() as f32 + 1.0);
+        if total(&widths) > sw {
+            font *= (sw - margin * 7.0) / (total(&widths) - margin * 7.0);
+            widths = natural(font);
+        }
+        let by = (bar_h - bh) / 2.0 + u * 0.1;
+        let mut x = margin;
+        let mut rects = Vec::new();
+        for w in &widths {
+            rects.push(Rect::new(x, by, *w, bh));
+            x += w + margin;
+        }
+        if play_button(rects[0], app.paused) {
+            app.paused = !app.paused;
+        }
+        if button(rects[1], labels[1], font, false) {
+            app.speed = (app.speed + 1) % SPEEDS.len();
+        }
+        if button(rects[2], labels[2], font, learn) {
             // An environmental lever, applied live to the running world.
             app.world.cfg.flip_period = if learn {
                 0
@@ -606,11 +1483,22 @@ async fn main() {
                 "Edible colour now swaps every 2500 ticks: learning pays"
             });
         }
-        if button(next(bw), "Save", font, false) {
+        if button(rects[3], labels[3], font, !app.show_world) {
+            app.show_world = !app.show_world;
+            if !app.show_world && app.tab == Tab::Agent && app.selected.is_none() {
+                app.tab = Tab::Overview;
+            }
+            app.toast(if app.show_world {
+                "World view on"
+            } else {
+                "World hidden: the time goes to simulating"
+            });
+        }
+        if button(rects[4], labels[4], font, false) {
             app.save();
             app.toast("Saved");
         }
-        if button(next(bw * 1.2), "New world", font, false) {
+        if button(rects[5], labels[5], font, false) {
             let preset = if learn { "learn" } else { "forage" };
             app.world = new_world(preset);
             app.history.clear();
@@ -621,82 +1509,120 @@ async fn main() {
         // --- Status line ---
         let w = &app.world;
         let max_gen = w.agents.iter().map(|a| a.generation).max().unwrap_or(0);
-        let edible = if w.good_kind == 0 { COLOUR_A } else { COLOUR_B };
-        let y2 = bar_h + bar_h * 0.6;
-        text("Edible:", u * 0.5, y2, font, DIM);
-        let ew = measure_text("Edible:", None, font as u16, 1.0).width;
-        draw_circle(u * 0.5 + ew + u * 0.6, y2 - font * 0.3, u * 0.35, edible);
-        let status = format!(
-            "tick {}   agents {}   max gen {}   {:.0} ticks/s",
-            w.tick,
-            w.agents.len(),
-            max_gen,
-            app.steps_per_sec
-        );
-        text(&status, u * 0.5 + ew + u * 1.4, y2, font, TEXT);
+        let sy = bar_h + bar_h * 0.38;
+        let ss = u * 0.62;
+        let mut sx = margin * 1.5;
+        for (label, value) in [
+            ("tick", compact(w.tick as f32)),
+            ("agents", w.agents.len().to_string()),
+            ("max gen", max_gen.to_string()),
+            ("ticks/s", compact(app.steps_per_sec)),
+        ] {
+            sx += txt_c(&value, sx, sy, ss, TEXT, true) + ss * 0.35;
+            sx += txt_c(label, sx, sy, ss, DIM, false) + ss * 1.4;
+        }
+        if !app.show_world {
+            let edible = if w.good_kind == 0 { COLOUR_A } else { COLOUR_B };
+            draw_circle(sx + ss * 0.4, sy, ss * 0.35, edible);
+            txt_c("edible", sx + ss * 1.1, sy, ss, DIM, false);
+        }
 
         // --- Layout: world + panel ---
-        let top = bar_h * 2.0;
-        let landscape = sw > (sh - top) * 1.25;
-        let (world_r, panel_r) = if landscape {
+        let top = bar_h * 1.85;
+        let (world_r, panel_r) = if !app.show_world {
+            (None, Rect::new(0.0, top, sw, sh - top))
+        } else if sw > (sh - top) * 1.25 {
             let ws = (sh - top).min(sw * 0.58);
             (
-                Rect::new(0.0, top, ws, sh - top),
+                Some(Rect::new(0.0, top, ws, sh - top)),
                 Rect::new(ws, top, sw - ws, sh - top),
             )
         } else {
             let ws = sw.min((sh - top) * 0.55);
             (
-                Rect::new(0.0, top, sw, ws),
+                Some(Rect::new(0.0, top, sw, ws)),
                 Rect::new(0.0, top + ws, sw, sh - top - ws),
             )
         };
-        draw_world(&mut app, world_r);
-
-        draw_rectangle(panel_r.x, panel_r.y, panel_r.w, panel_r.h, PANEL);
-        let tab_h = u * 1.8;
-        let tw = (panel_r.w - u * 0.9) / 2.0;
-        if button(
-            Rect::new(panel_r.x + u * 0.3, panel_r.y + u * 0.3, tw, tab_h),
-            "Brain",
-            font,
-            app.tab == Tab::Brain,
-        ) {
-            app.tab = Tab::Brain;
+        if let Some(wr) = world_r {
+            draw_world(&mut app, wr, u);
         }
-        if button(
-            Rect::new(panel_r.x + u * 0.6 + tw, panel_r.y + u * 0.3, tw, tab_h),
-            "Evolution",
-            font,
-            app.tab == Tab::Graphs,
-        ) {
-            app.tab = Tab::Graphs;
+
+        // --- Panel with tabs ---
+        draw_rectangle(panel_r.x, panel_r.y, panel_r.w, panel_r.h, PANEL);
+        let seg = Rect::new(
+            panel_r.x + u * 0.4,
+            panel_r.y + u * 0.4,
+            panel_r.w - u * 0.8,
+            u * 1.7,
+        );
+        rrect(seg, seg.h * 0.3, BG);
+        let tw = seg.w / TABS.len() as f32;
+        let mut tf = u * 0.68;
+        let widest = TABS
+            .iter()
+            .map(|(_, n)| text_w(n, tf, true))
+            .fold(0.0, f32::max);
+        if widest > tw - u * 0.4 {
+            tf *= (tw - u * 0.4) / widest;
+        }
+        for (i, (tab, name)) in TABS.iter().enumerate() {
+            let tr = Rect::new(seg.x + i as f32 * tw, seg.y, tw, seg.h);
+            let active = app.tab == *tab;
+            if active {
+                rrect(
+                    Rect::new(tr.x + 3.0, tr.y + 3.0, tr.w - 6.0, tr.h - 6.0),
+                    seg.h * 0.25,
+                    RAISED,
+                );
+            }
+            let nw = text_w(name, tf, true);
+            txt_c(
+                name,
+                tr.x + (tr.w - nw) / 2.0,
+                tr.y + tr.h / 2.0,
+                tf,
+                if active { TEXT } else { DIM },
+                true,
+            );
+            if clicked_in(tr) && app.tab != *tab {
+                app.tab = *tab;
+                app.scroll = 0.0;
+            }
         }
         let content = Rect::new(
             panel_r.x,
-            panel_r.y + tab_h + u * 0.5,
+            seg.y + seg.h + u * 0.2,
             panel_r.w,
-            panel_r.h - tab_h - u * 0.5,
+            panel_r.y + panel_r.h - (seg.y + seg.h + u * 0.2),
         );
         match app.tab {
-            Tab::Brain => draw_brain(&app, content, u),
-            Tab::Graphs => draw_graphs(&app, content, u),
+            Tab::Agent => draw_agent(&mut app, content, u),
+            _ => draw_graphs(&mut app, content, u),
         }
 
         // --- Toast ---
         if let Some((msg, t)) = &app.toast {
-            if get_time() - t < 3.0 {
-                let m = measure_text(msg, None, font as u16, 1.0);
-                let bx = (sw - m.width) / 2.0 - u * 0.6;
-                let by = sh - u * 3.0;
-                draw_rectangle(
-                    bx,
-                    by,
-                    m.width + u * 1.2,
-                    u * 1.8,
-                    Color::new(0.0, 0.0, 0.0, 0.8),
+            let age = (get_time() - t) as f32;
+            if age < 3.0 {
+                let fade = (3.0 - age).min(1.0);
+                let ts = u * 0.7;
+                let tw = text_w(msg, ts, false);
+                let r = Rect::new(
+                    (sw - tw) / 2.0 - u * 0.8,
+                    sh - u * 3.0,
+                    tw + u * 1.6,
+                    u * 1.7,
                 );
-                text(msg, bx + u * 0.6, by + u * 1.2, font, TEXT);
+                rrect(r, r.h / 2.0, alpha(rgb(0x000000), 0.85 * fade));
+                txt_c(
+                    msg,
+                    r.x + u * 0.8,
+                    r.y + r.h / 2.0,
+                    ts,
+                    alpha(TEXT, fade),
+                    false,
+                );
             }
         }
 

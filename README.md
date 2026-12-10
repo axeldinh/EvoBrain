@@ -69,12 +69,29 @@ discovered colour-selective foraging, often with Braitenberg-like reflex
 brains (eyes wired almost directly to the wheels). Next step: switch on the
 colour flips and see whether learning brains take over.
 
+## What we measure
+Every 500 ticks the simulation records a row of stats (shown as graphs in the
+viewer, columns in the CLI and in the `--csv` log). Measuring never changes
+the simulation.
+
+| Page | Stats | Question it answers |
+|---|---|---|
+| Overview | population, edible meals vs a colour-blind eater, generation, energy, births/deaths/reseeds, founder lineages | Is evolution running, and do they pick the right colour? |
+| Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, learning/growth/mutation-rate genes | Do brains learn within a lifetime? |
+| Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
+| Brains | neurons, synapses, hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost? |
+
+New properties of the simulation should come with their stats.
+
 ## Layout
 - `crates/core`: genome, development, spiking brain, plasticity, world,
   stats. Deterministic: same seed (or same save file) → same history.
 - `crates/app`: viewer (macroquad) for Android, macOS, Windows, Linux. Tap an
-  agent to see its brain fire; "Evolution" tab shows the graphs. The world
-  autosaves and resumes on the next launch.
+  agent to see its brain fire and its family highlighted; the other tabs
+  hold the graphs, one page per theme. "World off" hides the world so the
+  frame time goes to simulating (at Max speed the screen then refreshes
+  about 10 times a second). The world autosaves and resumes on the next
+  launch.
 - `crates/cli`: headless runner for long evolutions.
 
 ```sh
