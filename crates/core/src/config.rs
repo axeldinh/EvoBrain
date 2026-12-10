@@ -39,6 +39,12 @@ pub struct Config {
     pub banded_b: bool,
     /// Colour of empty space on the retina, and per-pixel noise on top.
     pub background: [f32; 3],
+    /// Greyscale eyes: every pixel shows its brightness (luminance) on all
+    /// three channels, so a sensor sees the same whichever channel it reads.
+    pub greyscale: bool,
+    /// Far items fade into the background (haze) instead of going dark, so
+    /// "lighter than the background" stays true at any distance.
+    pub fade_to_background: bool,
     pub retina_noise: f32,
     /// Rocks: inedible clutter that looks a bit like food.
     pub rock_count: usize,
@@ -106,6 +112,8 @@ impl Default for Config {
             colour_jitter: 0.0,
             banded_b: false,
             background: [0.05, 0.05, 0.08],
+            greyscale: false,
+            fade_to_background: false,
             retina_noise: 0.0,
             rock_count: 0,
             rock_radius: 7.0,
@@ -140,7 +148,10 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 6;
+pub const MAX_LEVEL: u8 = 9;
+
+/// First level of the greyscale path (towards camera images).
+pub const FIRST_GREY_LEVEL: u8 = 7;
 
 /// Short name and one-line description of each level.
 pub fn level_info(level: u8) -> (&'static str, &'static str) {
@@ -150,7 +161,10 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
         3 => ("Shades", "Orange vs yellow-green: compare red with green"),
         4 => ("Patterns", "Same colour: poison has a dark core"),
         5 => ("Clutter", "Patterns, plus rocks that look a bit like food"),
-        _ => ("Switch", "Clutter, and which kind is edible swaps"),
+        6 => ("Switch", "Clutter, and which kind is edible swaps"),
+        7 => ("Grey", "Greyscale eyes: light food, dark food, grey ground"),
+        8 => ("Grey shades", "Light grey vs dark grey, close to the ground's grey"),
+        _ => ("Grey patterns", "Same grey: poison has a dark core"),
     }
 }
 
@@ -170,6 +184,13 @@ impl Config {
         self.retina_noise = d.retina_noise;
         self.rock_count = d.rock_count;
         self.flip_period = d.flip_period;
+        self.background = d.background;
+        self.greyscale = d.greyscale;
+        self.fade_to_background = d.fade_to_background;
+        if level >= FIRST_GREY_LEVEL {
+            self.apply_grey_level(level);
+            return;
+        }
         if level >= 2 {
             // Each item's colour shifts by up to 0.08, and the eyes are noisy.
             self.colour_a = [0.95, 0.4, 0.2];
@@ -195,6 +216,35 @@ impl Config {
         }
         if level >= 6 {
             self.flip_period = 2500;
+        }
+    }
+
+    /// The greyscale path, towards camera images: brightness only, on a
+    /// mid-grey ground. Far items fade into the ground's grey.
+    fn apply_grey_level(&mut self, level: u8) {
+        self.greyscale = true;
+        self.fade_to_background = true;
+        self.background = [0.5, 0.5, 0.5];
+        self.retina_noise = 0.03;
+        self.colour_jitter = 0.05;
+        match level {
+            // Lighter vs darker than the ground: one pixel and a threshold.
+            7 => {
+                self.colour_a = [0.95, 0.95, 0.95];
+                self.colour_b = [0.08, 0.08, 0.08];
+            }
+            // Both close to the ground's grey: a finer threshold.
+            8 => {
+                self.colour_a = [0.7, 0.7, 0.7];
+                self.colour_b = [0.3, 0.3, 0.3];
+                self.colour_jitter = 0.08;
+            }
+            // Same grey: only the pattern tells them apart, up close.
+            _ => {
+                self.colour_a = [0.85, 0.85, 0.85];
+                self.colour_b = [0.85, 0.85, 0.85];
+                self.banded_b = true;
+            }
         }
     }
 
