@@ -447,6 +447,7 @@ impl World {
                     a.ate_good + a.ate_bad,
                     self.tick - self.stats.last_flip_tick,
                     cfg.flip_period,
+                    a.speed,
                 );
                 a.taste[kind as usize] = 1.0;
                 if good {
@@ -907,7 +908,7 @@ mod tests {
 
     #[test]
     fn shape_ladder_takes_small_steps() {
-        // From level 9 to 15 the spotted kind's average grey (rim and spot
+        // From level 9 to 16 the spotted kind's average grey (rim and spot
         // together) moves towards the plain kind's until they are equal,
         // and the pattern can be seen from less and less far, never closer
         // than eating.
@@ -916,7 +917,7 @@ mod tests {
             rim * (1.0 - c.core_width) + rim * c.core_darkness * c.core_width
         };
         let mut prev: Option<(f32, f32)> = None;
-        for level in 9..=15 {
+        for level in 9..=16 {
             let c = Config::at_level(level);
             assert!(c.greyscale && c.banded_b && c.colour_b[0] <= 1.0);
             let gap = (c.colour_a[0] - average(&c)).abs();
@@ -925,7 +926,7 @@ mod tests {
             if let Some((g0, r0)) = prev {
                 assert!(gap <= g0 + 1e-6 && range <= r0, "level {level}");
             }
-            if level >= 13 {
+            if level >= 14 {
                 assert!(gap < 1e-5, "level {level}: same average grey");
             }
             prev = Some((gap, range));

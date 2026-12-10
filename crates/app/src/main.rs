@@ -627,7 +627,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
         Tab::Eyes => vec![
             chart(
                 "Environment level",
-                "1–6 colours… · 7 grey · 8 grey shades · 9–15 spots: from darker to same average grey, big to small",
+                "1–6 colours… · 7 grey · 8 grey shades · 9–16 spots: from darker to same average grey, big to small",
                 Count,
                 vec![s("level", AMBER, |w| {
                     (w.level > 0).then_some(w.level as f32)
@@ -689,6 +689,18 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("distance", PINK, |w| {
                     (w.pattern_range > 0.0).then_some(w.pattern_range)
                 })],
+            ),
+            chart(
+                "Speed when eating",
+                "Slowing down before eating = taking time to look (max 2)",
+                Number,
+                vec![s("speed", GREEN, |w| w.meal_speed)],
+            ),
+            chart(
+                "Poison",
+                "Energy lost per poison meal (food gives 50)",
+                Number,
+                vec![s("poison", RED, |w| Some(-w.poison_energy))],
             ),
             chart(
                 "What there is to see",
