@@ -1,10 +1,11 @@
-//! The 2D world: drifting food of two colours, bodies, energy, death and
-//! reproduction. There is no fitness function anywhere: an agent copies
-//! itself when it has gathered enough energy, and dies when it runs out.
+//! The 2D world: drifting food of two kinds, rocks, bodies with a retina,
+//! energy, death and reproduction. There is no fitness function anywhere:
+//! an agent copies itself when it has gathered enough energy, and dies when
+//! it runs out.
 
 use crate::brain::Brain;
 use crate::config::Config;
-use crate::genome::{Genome, N_SENSORS};
+use crate::genome::{n_inputs, Genome, N_BODY};
 use crate::rng::Rng;
 use crate::stats::{Stats, Window};
 use serde::{Deserialize, Serialize};
@@ -16,8 +17,43 @@ pub struct Food {
     pub y: f32,
     pub vx: f32,
     pub vy: f32,
-    /// Colour: 0 = A, 1 = B.
+    /// Kind: 0 = A, 1 = B.
     pub kind: u8,
+    /// This item's own colour shift, in [-1,1] per channel (scaled by
+    /// `colour_jitter`).
+    #[serde(default)]
+    pub shade: [f32; 3],
+}
+
+/// Inedible clutter. Rocks do not move and cannot be eaten; they only get
+/// in the way of the eyes.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Rock {
+    pub x: f32,
+    pub y: f32,
+    pub shade: [f32; 3],
+}
+
+/// Save format version. Version 2 = retina and evolvable sensors.
+pub const SAVE_VERSION: u32 = 2;
+
+/// Colour of a food item as the eyes see it (before distance shading).
+pub fn food_colour(cfg: &Config, f: &Food) -> [f32; 3] {
+    let base = if f.kind == 0 {
+        cfg.colour_a
+    } else {
+        cfg.colour_b
+    };
+    std::array::from_fn(|c| (base[c] + f.shade[c] * cfg.colour_jitter).clamp(0.0, 1.0))
+}
+
+pub fn rock_colour(cfg: &Config, r: &Rock) -> [f32; 3] {
+    std::array::from_fn(|c| (cfg.rock_colour[c] + r.shade[c] * 0.15).clamp(0.0, 1.0))
+}
+
+/// Is this food item drawn with a dark core?
+pub fn is_banded(cfg: &Config, f: &Food) -> bool {
+    cfg.banded_b && f.kind == 1
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -45,7 +81,9 @@ pub struct Agent {
     pub ate_good: u32,
     pub ate_bad: u32,
     pub children: u32,
-    pub last_sensors: [f32; N_SENSORS],
+    /// Every world value seen on the last tick (body inputs, then the
+    /// retina, see `genome::input_name`).
+    pub last_sensors: Vec<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,7 +93,9 @@ pub struct World {
     pub rng: Rng,
     pub agents: Vec<Agent>,
     pub food: Vec<Food>,
-    /// Which colour is currently edible.
+    #[serde(default)]
+    pub rocks: Vec<Rock>,
+    /// Which kind is currently edible.
     pub good_kind: u8,
     pub next_id: u64,
     #[serde(default)]
@@ -63,7 +103,7 @@ pub struct World {
     pub stats: Stats,
 }
 
-/// Uniform grid over food positions, rebuilt each tick.
+/// Uniform grid over item positions, rebuilt each tick.
 struct FoodGrid {
     cell: f32,
     cols: usize,
@@ -72,13 +112,13 @@ struct FoodGrid {
 }
 
 impl FoodGrid {
-    fn build(food: &[Food], w: f32, h: f32, cell: f32) -> FoodGrid {
+    fn build(points: impl Iterator<Item = (f32, f32)>, w: f32, h: f32, cell: f32) -> FoodGrid {
         let cols = ((w / cell).ceil() as usize).max(1);
         let rows = ((h / cell).ceil() as usize).max(1);
         let mut cells = vec![Vec::new(); cols * rows];
-        for (i, f) in food.iter().enumerate() {
-            let c = ((f.x / cell) as usize).min(cols - 1);
-            let r = ((f.y / cell) as usize).min(rows - 1);
+        for (i, (x, y)) in points.enumerate() {
+            let c = ((x / cell) as usize).min(cols - 1);
+            let r = ((y / cell) as usize).min(rows - 1);
             cells[r * cols + c].push(i as u32);
         }
         FoodGrid {
@@ -141,6 +181,7 @@ impl World {
             rng: Rng::new(0),
             agents: Vec::new(),
             food: Vec::new(),
+            rocks: Vec::new(),
             good_kind: 0,
             next_id: 1,
             regrow_budget: 0.0,
@@ -159,11 +200,13 @@ impl World {
             rng,
             agents: Vec::new(),
             food,
+            rocks: Vec::new(),
             good_kind: 0,
             next_id: 1,
             regrow_budget: 0.0,
             stats: Stats::default(),
         };
+        w.fit_rocks();
         for _ in 0..w.cfg.initial_population {
             w.spawn_random();
         }
@@ -179,12 +222,38 @@ impl World {
             vx: a.cos() * s,
             vy: a.sin() * s,
             kind: if rng.chance(0.5) { 1 } else { 0 },
+            shade: [
+                rng.range(-1.0, 1.0),
+                rng.range(-1.0, 1.0),
+                rng.range(-1.0, 1.0),
+            ],
         }
+    }
+
+    /// Add or remove rocks to match `cfg.rock_count`.
+    fn fit_rocks(&mut self) {
+        self.rocks.truncate(self.cfg.rock_count);
+        while self.rocks.len() < self.cfg.rock_count {
+            let r = &mut self.rng;
+            self.rocks.push(Rock {
+                x: r.range(0.0, self.cfg.width),
+                y: r.range(0.0, self.cfg.height),
+                shade: [r.range(-1.0, 1.0), r.range(-1.0, 1.0), r.range(-1.0, 1.0)],
+            });
+        }
+    }
+
+    /// Switch the environment to another level (see `Config::apply_level`).
+    /// The agents stay: they have to cope with the new world.
+    pub fn set_level(&mut self, level: u8) {
+        self.cfg.apply_level(level);
+        self.fit_rocks();
+        self.stats.level_changes += 1;
     }
 
     fn spawn_random(&mut self) {
         let mut arng = self.rng.fork();
-        let genome = Genome::random(&mut arng);
+        let genome = Genome::random(&mut arng, self.cfg.retina_pixels);
         let x = self.rng.range(0.0, self.cfg.width);
         let y = self.rng.range(0.0, self.cfg.height);
         let energy = self.cfg.start_energy;
@@ -228,7 +297,7 @@ impl World {
             ate_good: 0,
             ate_bad: 0,
             children: 0,
-            last_sensors: [0.0; N_SENSORS],
+            last_sensors: Vec::new(),
         });
     }
 
@@ -259,21 +328,32 @@ impl World {
         }
 
         // 2. Sense, think, move (in parallel; each agent owns its RNG).
+        let cell = cfg.eye_range.max(cfg.eat_radius);
         let grid = FoodGrid::build(
-            &self.food,
+            self.food.iter().map(|f| (f.x, f.y)),
             cfg.width,
             cfg.height,
-            cfg.eye_range.max(cfg.eat_radius),
+            cell,
         );
-        let food = &self.food;
+        let rock_grid = FoodGrid::build(
+            self.rocks.iter().map(|r| (r.x, r.y)),
+            cfg.width,
+            cfg.height,
+            cell,
+        );
+        let scene = Scene {
+            food: &self.food,
+            rocks: &self.rocks,
+            food_grid: &grid,
+            rock_grid: &rock_grid,
+        };
         let think = |a: &mut Agent| {
-            let sensors = sense(a, food, &grid, &cfg);
-            a.last_sensors = sensors;
+            sense(a, &scene, &cfg);
             let reward = a.pending_reward;
             a.pending_reward = 0.0;
             let m = a.brain.step(
                 &a.genome,
-                &sensors,
+                &a.last_sensors,
                 reward,
                 cfg.dopamine_decay,
                 cfg.structural_period,
@@ -307,10 +387,10 @@ impl World {
 
         // 3. Eating (sequential, deterministic order).
         let grid = FoodGrid::build(
-            &self.food,
+            self.food.iter().map(|f| (f.x, f.y)),
             cfg.width,
             cfg.height,
-            cfg.eye_range.max(cfg.eat_radius),
+            cell,
         );
         let mut eaten = vec![false; self.food.len()];
         let r2 = cfg.eat_radius * cfg.eat_radius;
@@ -406,7 +486,9 @@ impl World {
                 a.energy -= child_energy;
                 a.children += 1;
                 let mut crng = a.rng.fork();
-                let genome = a.genome.mutated(&mut crng, cfg.max_neurons);
+                let genome = a
+                    .genome
+                    .mutated(&mut crng, cfg.max_neurons, cfg.retina_pixels);
                 let ang = crng.range(0.0, TAU);
                 let x = (a.x + ang.cos() * 8.0).rem_euclid(cfg.width);
                 let y = (a.y + ang.sin() * 8.0).rem_euclid(cfg.height);
@@ -454,42 +536,107 @@ impl World {
     }
 }
 
-/// Body sensors: three eye sectors x two colours, hunger, two taste pulses.
-fn sense(a: &Agent, food: &[Food], grid: &FoodGrid, cfg: &Config) -> [f32; N_SENSORS] {
-    let mut s = [0.0f32; N_SENSORS];
+/// What the eyes can see this tick.
+struct Scene<'a> {
+    food: &'a [Food],
+    rocks: &'a [Rock],
+    food_grid: &'a FoodGrid,
+    rock_grid: &'a FoodGrid,
+}
+
+/// Rays per retina pixel (anti-aliasing: a far item lights a pixel a little).
+const SUB_RAYS: usize = 4;
+const MAX_RAYS: usize = 256;
+
+/// Fill `a.last_sensors`: hunger, two taste pulses, then the retina.
+fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
+    let px = cfg.retina_pixels.min(MAX_RAYS / SUB_RAYS);
+    a.last_sensors.clear();
+    a.last_sensors.resize(n_inputs(px), 0.0);
+    let s = &mut a.last_sensors;
+    s[0] = (1.0 - a.energy / cfg.max_energy).clamp(0.0, 1.0);
+    s[1] = a.taste[0];
+    s[2] = a.taste[1];
+    render_retina(a.x, a.y, a.heading, scene, cfg, &mut s[N_BODY..]);
+    if cfg.retina_noise > 0.0 {
+        for v in s[N_BODY..].iter_mut() {
+            *v = (*v + cfg.retina_noise * a.rng.normal()).clamp(0.0, 1.0);
+        }
+    }
+}
+
+/// A 1D colour camera: `out.len() / 3` pixels from left to right, red,
+/// green, blue each. Every item is a disc: near ones look big and bright,
+/// far ones small and dim, and a near one hides what is behind it.
+fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out: &mut [f32]) {
+    let px = out.len() / 3;
+    let n = px * SUB_RAYS;
+    if n == 0 {
+        return;
+    }
+    let half = cfg.eye_half_fov;
+    let step = 2.0 * half / n as f32;
     let range = cfg.eye_range;
-    let r2 = range * range;
-    let third = cfg.eye_half_fov / 3.0;
-    grid.around(a.x, a.y, range, |i| {
-        let f = &food[i as usize];
-        let dx = wrap_delta(f.x - a.x, cfg.width);
-        let dy = wrap_delta(f.y - a.y, cfg.height);
-        let d2 = dx * dx + dy * dy;
-        if d2 > r2 {
+    let mut depth = [f32::INFINITY; MAX_RAYS];
+    let mut col = [cfg.background; MAX_RAYS];
+
+    // Ray k looks at angle half - (k + 0.5) * step: k = 0 is the far left.
+    let mut draw = |ox: f32, oy: f32, r: f32, colour: [f32; 3], banded: bool| {
+        let dx = wrap_delta(ox - x, cfg.width);
+        let dy = wrap_delta(oy - y, cfg.height);
+        let d = (dx * dx + dy * dy).sqrt();
+        if d > range || d < 1e-3 {
             return;
         }
-        let rel = angle_diff(dy.atan2(dx) - a.heading);
-        if rel.abs() > cfg.eye_half_fov {
+        let w = if r >= d { PI / 2.0 } else { (r / d).asin() };
+        let rel = angle_diff(dy.atan2(dx) - heading);
+        if rel - w > half || rel + w < -half {
             return;
         }
-        // Sector: 0 = left (positive angle = counter-clockwise = left), 1 = centre, 2 = right.
-        let sector = if rel > third {
-            0
-        } else if rel < -third {
-            2
-        } else {
-            1
-        };
-        // Each sector reports its nearest item of each colour (1 = touching,
-        // 0 = at the edge of sight), like a simple retina without saturation.
-        let closeness = 1.0 - d2.sqrt() / range;
-        let idx = f.kind as usize * 3 + sector;
-        s[idx] = s[idx].max(closeness);
+        let k1f = (half - (rel - w)) / step - 0.5;
+        if k1f < 0.0 {
+            return;
+        }
+        let k0 = ((half - (rel + w)) / step - 0.5).ceil().max(0.0) as usize;
+        let k1 = (k1f.floor() as usize).min(n - 1);
+        let bright = 1.0 - 0.6 * d / range;
+        for k in k0..=k1 {
+            if d >= depth[k] {
+                continue;
+            }
+            depth[k] = d;
+            let mut b = bright;
+            if banded {
+                // Dark core: the middle third of the disc.
+                let theta = half - (k as f32 + 0.5) * step;
+                if ((theta - rel) / w).abs() < 1.0 / 3.0 {
+                    b *= 0.25;
+                }
+            }
+            col[k] = [colour[0] * b, colour[1] * b, colour[2] * b];
+        }
+    };
+    let reach = range + cfg.rock_radius.max(cfg.item_radius);
+    scene.food_grid.around(x, y, reach, |i| {
+        let f = &scene.food[i as usize];
+        draw(
+            f.x,
+            f.y,
+            cfg.item_radius,
+            food_colour(cfg, f),
+            is_banded(cfg, f),
+        );
     });
-    s[6] = (1.0 - a.energy / cfg.max_energy).clamp(0.0, 1.0);
-    s[7] = a.taste[0];
-    s[8] = a.taste[1];
-    s
+    scene.rock_grid.around(x, y, reach, |i| {
+        let r = &scene.rocks[i as usize];
+        draw(r.x, r.y, cfg.rock_radius, rock_colour(cfg, r), false);
+    });
+    for p in 0..px {
+        for c in 0..3 {
+            let sum: f32 = (0..SUB_RAYS).map(|j| col[p * SUB_RAYS + j][c]).sum();
+            out[p * 3 + c] = sum / SUB_RAYS as f32;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -536,13 +683,11 @@ mod tests {
         assert_eq!(a.to_json(), b.to_json());
     }
 
-    #[test]
-    fn left_food_lights_left_eye() {
-        let cfg = Config::default();
+    fn test_agent(cfg: &Config) -> Agent {
         let mut rng = Rng::new(1);
-        let g = Genome::random(&mut rng);
+        let g = Genome::random(&mut rng, cfg.retina_pixels);
         let brain = Brain::develop(&g, &mut rng);
-        let agent = Agent {
+        Agent {
             id: 1,
             founder: 1,
             parent: 0,
@@ -562,20 +707,114 @@ mod tests {
             ate_good: 0,
             ate_bad: 0,
             children: 0,
-            last_sensors: [0.0; N_SENSORS],
+            last_sensors: Vec::new(),
+        }
+    }
+
+    fn look(cfg: &Config, food: Vec<Food>, rocks: Vec<Rock>) -> Vec<f32> {
+        let mut agent = test_agent(cfg);
+        let fg = FoodGrid::build(
+            food.iter().map(|f| (f.x, f.y)),
+            cfg.width,
+            cfg.height,
+            cfg.eye_range,
+        );
+        let rg = FoodGrid::build(
+            rocks.iter().map(|r| (r.x, r.y)),
+            cfg.width,
+            cfg.height,
+            cfg.eye_range,
+        );
+        let scene = Scene {
+            food: &food,
+            rocks: &rocks,
+            food_grid: &fg,
+            rock_grid: &rg,
         };
-        // Heading 0 = +x. Food at +y is counter-clockwise = left.
-        let food = vec![Food {
-            x: 120.0,
-            y: 125.0,
+        sense(&mut agent, &scene, cfg);
+        agent.last_sensors
+    }
+
+    fn item(x: f32, y: f32, kind: u8) -> Food {
+        Food {
+            x,
+            y,
             vx: 0.0,
             vy: 0.0,
-            kind: 1,
-        }];
-        let grid = FoodGrid::build(&food, cfg.width, cfg.height, cfg.eye_range);
-        let s = sense(&agent, &food, &grid, &cfg);
-        assert!(s[3] > 0.0, "left eye colour B should see it: {s:?}");
-        assert_eq!(s[0] + s[1] + s[2] + s[4] + s[5], 0.0);
+            kind,
+            shade: [0.0; 3],
+        }
+    }
+
+    /// Brightest pixel of a channel.
+    fn brightest(s: &[f32], ch: usize) -> usize {
+        let px = (s.len() - N_BODY) / 3;
+        (0..px)
+            .max_by(|&a, &b| s[N_BODY + a * 3 + ch].total_cmp(&s[N_BODY + b * 3 + ch]))
+            .unwrap()
+    }
+
+    #[test]
+    fn left_food_lights_left_pixels() {
+        let cfg = Config::default();
+        let px = cfg.retina_pixels;
+        // Heading 0 = +x. Food at +y is counter-clockwise = left = pixel 0 side.
+        let s = look(&cfg, vec![item(120.0, 125.0, 1)], vec![]);
+        assert_eq!(s.len(), n_inputs(px));
+        let p = brightest(&s, 2);
+        assert!(p < px / 2, "blue item on the left, brightest pixel {p}");
+        assert!(s[N_BODY + p * 3 + 2] > 0.3);
+        // Straight ahead lands in the middle; red channel for kind A.
+        let s = look(&cfg, vec![item(130.0, 100.0, 0)], vec![]);
+        let p = brightest(&s, 0);
+        assert!((px / 2 - 1..=px / 2).contains(&p), "{p}");
+        // Nothing in sight: only background.
+        let s = look(&cfg, vec![item(300.0, 300.0, 0)], vec![]);
+        assert!(s[N_BODY..].iter().all(|v| *v <= 0.1));
+    }
+
+    #[test]
+    fn near_hides_far_and_bands_show_up_close() {
+        let cfg = Config::at_level(5);
+        // A rock in front hides a food item behind it.
+        let rock = Rock {
+            x: 115.0,
+            y: 100.0,
+            shade: [0.0; 3],
+        };
+        let alone = look(&cfg, vec![item(140.0, 100.0, 0)], vec![]);
+        let hidden = look(&cfg, vec![item(140.0, 100.0, 0)], vec![rock]);
+        let mid = N_BODY + (cfg.retina_pixels / 2) * 3;
+        assert_ne!(alone[mid], hidden[mid]);
+        // Up close, a banded item is dark in the middle, bright at the sides.
+        let s = look(&cfg, vec![item(108.0, 100.0, 1)], vec![]);
+        let px = cfg.retina_pixels;
+        let row: Vec<f32> = (0..px).map(|p| s[N_BODY + p * 3]).collect();
+        let centre = row[px / 2].min(row[px / 2 - 1]);
+        let side = row.iter().cloned().fold(0.0, f32::max);
+        assert!(side > 2.0 * centre, "{row:?}");
+        let plain = look(&cfg, vec![item(108.0, 100.0, 0)], vec![]);
+        assert!(plain[N_BODY + (px / 2) * 3] > 2.0 * centre);
+    }
+
+    #[test]
+    fn levels_change_the_world_not_the_agents() {
+        let mut w = World::new(Config::at_level(1), 3);
+        let ids: Vec<u64> = w.agents.iter().map(|a| a.id).collect();
+        assert!(w.rocks.is_empty());
+        w.set_level(4);
+        assert!(w.rocks.is_empty());
+        assert!(w.cfg.banded_b && w.cfg.colour_a == w.cfg.colour_b);
+        w.set_level(5);
+        assert_eq!(w.rocks.len(), w.cfg.rock_count);
+        w.set_level(6);
+        assert!(w.cfg.flip_period > 0);
+        w.set_level(1);
+        assert!(w.rocks.is_empty() && w.cfg.flip_period == 0);
+        assert_eq!(ids, w.agents.iter().map(|a| a.id).collect::<Vec<_>>());
+        for _ in 0..50 {
+            w.step();
+        }
     }
 
     #[test]
@@ -589,6 +828,19 @@ mod tests {
         assert!(s.lineages >= 1 && s.lineages <= s.population);
         assert!(unit(s.top_lineage_share) && unit(s.brain_energy_share));
         assert!(unit(s.inhibitory_share) && unit(s.mean_firing_rate));
+        for v in [
+            s.body_sensor_share,
+            s.centre_share,
+            s.inhibitory_sensor_share,
+        ] {
+            assert!(unit(v), "{v}");
+        }
+        let channels = s.red_share + s.green_share + s.blue_share;
+        assert!(
+            channels < 1e-6 || (channels - 1.0).abs() < 1e-3,
+            "{channels}"
+        );
+        assert!(s.mean_retina_pixels <= w.cfg.retina_pixels as f32);
         for v in [
             s.accuracy_novice,
             s.accuracy_experienced,
@@ -609,6 +861,9 @@ mod tests {
 /// Everything an app needs to resume: the world plus its measurement history.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SaveFile {
+    /// Older files (no version) predate the retina and are not resumed.
+    #[serde(default)]
+    pub version: u32,
     pub world: World,
     #[serde(default)]
     pub history: Vec<Window>,

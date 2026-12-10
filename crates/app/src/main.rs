@@ -6,9 +6,10 @@
 //! so the frame time goes to simulating. The world is saved automatically
 //! and resumed on the next launch.
 
-use evobrain_core::genome::Role;
+use evobrain_core::config::{level_info, MAX_LEVEL};
+use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
-use evobrain_core::world::Agent;
+use evobrain_core::world::{food_colour, is_banded, rock_colour, Agent, SAVE_VERSION};
 use evobrain_core::{Config, SaveFile, World};
 use macroquad::prelude::*;
 use std::cell::RefCell;
@@ -28,6 +29,24 @@ const fn rgb(hex: u32) -> Color {
 fn alpha(c: Color, a: f32) -> Color {
     Color::new(c.r, c.g, c.b, a)
 }
+fn c3(v: [f32; 3]) -> Color {
+    Color::new(v[0], v[1], v[2], 1.0)
+}
+/// Base colour of a food kind in the current level.
+fn kind_colour(cfg: &Config, kind: u8) -> Color {
+    c3(if kind == 0 {
+        cfg.colour_a
+    } else {
+        cfg.colour_b
+    })
+}
+/// A food item: a disc, with a dark core for the banded kind.
+fn draw_item(x: f32, y: f32, r: f32, c: Color, banded: bool) {
+    draw_circle(x, y, r, c);
+    if banded {
+        draw_circle(x, y, r / 3.0, mix(c, rgb(0x000000), 0.75));
+    }
+}
 fn mix(a: Color, b: Color, t: f32) -> Color {
     Color::new(
         a.r + (b.r - a.r) * t,
@@ -37,8 +56,8 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
     )
 }
 
-const COLOUR_A: Color = rgb(0x38c6f4);
-const COLOUR_B: Color = rgb(0xff9a3c);
+/// Colours of the retina channels (neurons reading red, green, blue).
+const CH_COLOURS: [Color; 3] = [rgb(0xf87171), rgb(0x4ade80), rgb(0x60a5fa)];
 const BG: Color = rgb(0x0b0e14);
 const PANEL: Color = rgb(0x121722);
 const CARD: Color = rgb(0x182030);
@@ -350,6 +369,12 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 ],
             ),
             chart(
+                "Selectivity",
+                "×1 = no preference; ×5 = edible 5 times likelier to be eaten",
+                Number,
+                vec![s("selectivity", GREEN, |w| w.selectivity)],
+            ),
+            chart(
                 "Generation",
                 "Mean and deepest generation alive",
                 Number,
@@ -519,6 +544,56 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("inhibitory", RED, |w| Some(w.inhibitory_share))],
             ),
         ],
+        Tab::Eyes => vec![
+            chart(
+                "Environment level",
+                "1 colours · 2 hues · 3 shades · 4 patterns · 5 clutter · 6 switch",
+                Count,
+                vec![s("level", AMBER, |w| {
+                    (w.level > 0).then_some(w.level as f32)
+                })],
+            ),
+            chart(
+                "Sensor neurons",
+                "Neurons reading a world value, and different pixels read",
+                Number,
+                vec![
+                    s("sensors", PINK, |w| Some(w.mean_sensor_neurons)),
+                    s("pixels", BLUE, |w| Some(w.mean_retina_pixels)),
+                ],
+            ),
+            chart(
+                "Colours the eyes read",
+                "Share of retina sensors on each channel",
+                Percent,
+                vec![
+                    s("red", CH_COLOURS[0], |w| Some(w.red_share)),
+                    s("green", CH_COLOURS[1], |w| Some(w.green_share)),
+                    s("blue", CH_COLOURS[2], |w| Some(w.blue_share)),
+                ],
+            ),
+            chart(
+                "Where the eyes look",
+                "Share of retina sensors on the middle third (dashed = no bias)",
+                Percent,
+                vec![
+                    s("centre", AMBER, |w| Some(w.centre_share)),
+                    dashed("even", DIM, |_| Some(1.0 / 3.0)),
+                ],
+            ),
+            chart(
+                "Inhibitory sensors",
+                "Sensors that subtract what they see (e.g. red minus green)",
+                Percent,
+                vec![s("inhibitory", RED, |w| Some(w.inhibitory_sensor_share))],
+            ),
+            chart(
+                "Body senses",
+                "Share of sensors reading hunger or taste, not the retina",
+                Percent,
+                vec![s("body", VIOLET, |w| Some(w.body_sensor_share))],
+            ),
+        ],
         Tab::Agent => Vec::new(),
     }
 }
@@ -615,6 +690,13 @@ fn draw_chart(r: Rect, c: &Chart, h: &[Window], u: f32) {
         } else {
             1.0
         };
+    } else if c.unit == Unit::Count {
+        // Whole numbers: keep the grid on integers for small ranges.
+        lo = lo.min(0.0).floor();
+        hi = (hi * 1.1).ceil().max(lo + 2.0);
+        if (hi - lo) as i64 % 2 == 1 {
+            hi += 1.0;
+        }
     } else {
         lo = lo.min(0.0);
         hi = if hi > lo { hi * 1.1 } else { lo + 1.0 };
@@ -723,14 +805,16 @@ enum Tab {
     Learning,
     Reproduction,
     Brain,
+    Eyes,
 }
 
-const TABS: [(Tab, &str); 5] = [
+const TABS: [(Tab, &str); 6] = [
     (Tab::Agent, "Agent"),
     (Tab::Overview, "Overview"),
     (Tab::Learning, "Learning"),
     (Tab::Reproduction, "Offspring"),
     (Tab::Brain, "Brains"),
+    (Tab::Eyes, "Eyes"),
 ];
 
 struct App {
@@ -825,9 +909,9 @@ fn save_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share/evobrain"))
 }
 
-fn new_world(preset: &str) -> World {
+fn new_world(level: u8) -> World {
     let seed = (macroquad::miniquad::date::now() * 1000.0) as u64;
-    World::new(Config::preset(preset).unwrap_or_default(), seed)
+    World::new(Config::at_level(level), seed)
 }
 
 impl App {
@@ -841,19 +925,24 @@ impl App {
             .and_then(|p| std::fs::read_to_string(p).ok())
         {
             Some(s) => match SaveFile::from_json(&s) {
-                Ok(saved) => (
+                Ok(saved) if saved.version >= SAVE_VERSION => (
                     saved.world,
                     saved.history,
                     "Resumed your saved world".to_owned(),
                 ),
+                Ok(_) => (
+                    new_world(1),
+                    Vec::new(),
+                    "New eyes (a retina): started a new world".to_owned(),
+                ),
                 Err(_) => (
-                    new_world("forage"),
+                    new_world(1),
                     Vec::new(),
                     "Saved world unreadable, started a new one".to_owned(),
                 ),
             },
             None => (
-                new_world("forage"),
+                new_world(1),
                 Vec::new(),
                 "New world: tap an agent to see its brain".to_owned(),
             ),
@@ -868,11 +957,20 @@ impl App {
             })
             .unwrap_or(Tab::Agent);
         let show_world = std::env::var("EVOBRAIN_WORLD").map_or(true, |v| v != "off");
+        // EVOBRAIN_FOLLOW: start paused, following the agent with the most
+        // energy (previews).
+        let selected = std::env::var("EVOBRAIN_FOLLOW").ok().and_then(|_| {
+            world
+                .agents
+                .iter()
+                .max_by(|a, b| a.energy.total_cmp(&b.energy))
+                .map(|a| a.id)
+        });
         App {
             world,
             speed: 2,
-            paused: false,
-            selected: None,
+            paused: selected.is_some(),
+            selected,
             history,
             tab,
             show_world,
@@ -894,6 +992,7 @@ impl App {
         if let Some(p) = &self.save_path {
             // Clone-free: serialize a borrowed view via a temporary SaveFile.
             let file = SaveFile {
+                version: SAVE_VERSION,
                 world: std::mem::replace(&mut self.world, World::empty()),
                 history: std::mem::take(&mut self.history),
             };
@@ -1062,14 +1161,20 @@ fn draw_scene_simple(w: &World, r: Rect, g: &Geo, sel: Option<(u64, u64)>) {
         gy += step;
     }
 
-    // Food: edible = solid, poison = ring.
+    // Rocks, then food in the colours the eyes see. Poison gets a red ring
+    // (for us: the agents do not see it).
+    for rk in &w.rocks {
+        let (x, y) = (ox + rk.x * s, oy + rk.y * s);
+        let c = c3(rock_colour(&w.cfg, rk));
+        draw_circle(x, y, w.cfg.rock_radius * s, mix(c, WORLD_BG, 0.15));
+        draw_circle_lines(x, y, w.cfg.rock_radius * s, 1.0, alpha(WHITE, 0.15));
+    }
     for f in &w.food {
-        let c = if f.kind == 0 { COLOUR_A } else { COLOUR_B };
+        let c = c3(food_colour(&w.cfg, f));
         let (x, y) = (ox + f.x * s, oy + f.y * s);
-        if f.kind == w.good_kind {
-            draw_circle(x, y, fr, c);
-        } else {
-            draw_circle_lines(x, y, fr * 0.9, (fr * 0.45).max(1.0), alpha(c, 0.8));
+        draw_item(x, y, fr, c, is_banded(&w.cfg, f));
+        if f.kind != w.good_kind {
+            draw_circle_lines(x, y, fr * 1.6, 1.0, alpha(RED, 0.6));
         }
     }
 
@@ -1083,7 +1188,7 @@ fn draw_scene_simple(w: &World, r: Rect, g: &Geo, sel: Option<(u64, u64)>) {
         for k in 0..2 {
             let tv = a.taste[k];
             if tv > 0.3 {
-                let c = if k == 0 { COLOUR_A } else { COLOUR_B };
+                let c = kind_colour(&w.cfg, k as u8);
                 draw_circle_lines(x, y, ar * (1.3 + (1.0 - tv) * 1.6), 1.5, alpha(c, tv));
             }
         }
@@ -1257,20 +1362,31 @@ fn draw_scene_showcase(w: &World, st: &ShowState, r: Rect, g: &Geo, sel: Option<
         );
     }
 
-    // Food.
+    // Rocks: dull pebbles with a soft highlight.
+    for rk in &w.rocks {
+        let (x, y) = (ox + rk.x * s, oy + rk.y * s);
+        let r = w.cfg.rock_radius * s;
+        let c = c3(rock_colour(&w.cfg, rk));
+        draw_circle(x + r * 0.12, y + r * 0.15, r, alpha(rgb(0x000000), 0.35));
+        draw_circle(x, y, r, mix(c, rgb(0x0b0e14), 0.25));
+        draw_circle(x - r * 0.3, y - r * 0.3, r * 0.35, alpha(WHITE, 0.12));
+    }
+
+    // Food, in the colours the eyes see: edible glows, poison is spiky.
     for (i, f) in w.food.iter().enumerate() {
-        let c = if f.kind == 0 { COLOUR_A } else { COLOUR_B };
+        let c = c3(food_colour(&w.cfg, f));
+        let banded = is_banded(&w.cfg, f);
         let (x, y) = (ox + f.x * s, oy + f.y * s);
         let ph = i as f32 * 1.7;
         if f.kind == w.good_kind {
             let p = 0.5 + 0.5 * (time * 2.2 + ph).sin();
             draw_circle(x, y, fr * (3.0 + p), alpha(c, 0.05));
             draw_circle(x, y, fr * 2.0, alpha(c, 0.10 + 0.06 * p));
-            draw_circle(x, y, fr * 1.1, c);
+            draw_item(x, y, fr * 1.1, c, banded);
             draw_circle(x - fr * 0.3, y - fr * 0.3, fr * 0.35, alpha(WHITE, 0.7));
         } else {
             draw_poison_star(x, y, fr, time * 0.6 + ph, mix(c, rgb(0x000000), 0.15));
-            draw_circle(x, y, fr * 0.3, alpha(rgb(0x000000), 0.6));
+            draw_item(x, y, fr * 0.8, c, banded);
         }
     }
 
@@ -1316,7 +1432,7 @@ fn draw_scene_showcase(w: &World, st: &ShowState, r: Rect, g: &Geo, sel: Option<
         for k in 0..2 {
             let tv = a.taste[k];
             if tv > 0.3 {
-                let c = if k == 0 { COLOUR_A } else { COLOUR_B };
+                let c = kind_colour(&w.cfg, k as u8);
                 let rr = ar * (1.3 + (1.0 - tv) * 2.4);
                 draw_circle_lines(x, y, rr, 1.5, alpha(c, tv));
                 for j in 0..6 {
@@ -1423,15 +1539,18 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
     }
     let w = &app.world;
 
-    // Overlay: what is edible, and when it flips.
+    // Overlay: level, what is edible, and when it flips.
     let size = u * 0.62;
-    let edible = if w.good_kind == 0 { COLOUR_A } else { COLOUR_B };
+    let good = w.good_kind;
+    let edible = kind_colour(&w.cfg, good);
+    let edible_banded = w.cfg.banded_b && good == 1;
     let flips = w.cfg.flip_period > 0;
+    let lvl = format!("Level {} · {}", w.cfg.level, level_info(w.cfg.level).0);
     let label = if flips {
         let left = w.cfg.flip_period - w.tick % w.cfg.flip_period;
-        format!("Edible   ·   flips in {left}")
+        format!("Edible   ·   {lvl}   ·   flips in {left}")
     } else {
-        "Edible   ·   never flips".to_owned()
+        format!("Edible   ·   {lvl}")
     };
     let chip = Rect::new(
         ox + u * 0.4,
@@ -1440,7 +1559,13 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
         u * 1.3,
     );
     rrect(chip, chip.h / 2.0, alpha(PANEL, 0.85));
-    draw_circle(chip.x + u * 0.6, chip.y + chip.h / 2.0, u * 0.25, edible);
+    draw_item(
+        chip.x + u * 0.6,
+        chip.y + chip.h / 2.0,
+        u * 0.3,
+        edible,
+        edible_banded,
+    );
     txt_c(
         &label,
         chip.x + u * 1.05,
@@ -1475,15 +1600,16 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
         alpha(PANEL, 0.85),
     );
     let mut lx = ox + u * 0.9;
-    draw_circle(lx, ly, fr.max(u * 0.15), edible);
+    draw_item(lx, ly, u * 0.2, edible, edible_banded);
     lx += u * 0.5;
     lx += txt_c("edible", lx, ly, leg, DIM, false) + u * 0.7;
-    let poison = if w.good_kind == 0 { COLOUR_B } else { COLOUR_A };
+    let poison = kind_colour(&w.cfg, 1 - good);
     if app.style == Style::Showcase {
         draw_poison_star(lx, ly, u * 0.2, 0.0, poison);
     } else {
-        draw_circle_lines(lx, ly, fr * 0.9, (fr * 0.45).max(1.0), poison);
+        draw_circle_lines(lx, ly, u * 0.3, 1.0, alpha(RED, 0.6));
     }
+    draw_item(lx, ly, u * 0.16, poison, w.cfg.banded_b && good == 0);
     lx += u * 0.5;
     lx += txt_c("poison", lx, ly, leg, DIM, false) + u * 0.7;
     for (k, t) in [0.0, 0.5, 1.0].iter().enumerate() {
@@ -1618,7 +1744,7 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
     let b = &a.brain;
 
     // Header card.
-    let card = Rect::new(r.x + pad, r.y + pad * 0.5, r.w - 2.0 * pad, u * 5.4);
+    let card = Rect::new(r.x + pad, r.y + pad * 0.5, r.w - 2.0 * pad, u * 6.6);
     rrect(card, u * 0.45, CARD);
     let x0 = card.x + pad;
     let mut y = card.y + u * 0.95;
@@ -1682,6 +1808,61 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
         if d >= 0.0 { GREEN } else { RED },
         true,
     );
+    // Retina: what the agent sees now (left to right). A tick under a
+    // pixel = a sensor neuron reads that pixel, in the channel's colour.
+    y += u * 1.05;
+    txt_c("Retina", x0, y, size * 0.9, TEXT, false);
+    let px = cfg.retina_pixels;
+    if px > 0 && a.last_sensors.len() >= N_BODY + px * 3 {
+        let mut seen = vec![false; px];
+        for &(_, input) in &b.sensor_neurons {
+            if let Some((p, _)) = input_pixel(input as usize) {
+                if p < px {
+                    seen[p] = true;
+                }
+            }
+        }
+        let label = format!(
+            "{} px · {} sensors",
+            seen.iter().filter(|v| **v).count(),
+            b.sensor_neurons.len()
+        );
+        let lw = text_w(&label, size * 0.9, false) + u * 0.5;
+        let strip = Rect::new(
+            x0 + label_w,
+            y - u * 0.32,
+            (bw + u * 3.0 - lw).max(u),
+            u * 0.5,
+        );
+        let pw = strip.w / px as f32;
+        for p in 0..px {
+            let v = &a.last_sensors[N_BODY + p * 3..N_BODY + p * 3 + 3];
+            draw_rectangle(
+                strip.x + p as f32 * pw,
+                strip.y,
+                pw - 1.0,
+                strip.h,
+                c3([v[0], v[1], v[2]]),
+            );
+        }
+        draw_rectangle_lines(strip.x, strip.y, strip.w, strip.h, 1.0, alpha(TEXT, 0.2));
+        for &(_, input) in &b.sensor_neurons {
+            if let Some((p, c)) = input_pixel(input as usize) {
+                if p < px {
+                    let tx = strip.x + p as f32 * pw + pw * (0.25 + 0.25 * c as f32);
+                    draw_line(
+                        tx,
+                        strip.y + strip.h + 2.0,
+                        tx,
+                        strip.y + strip.h + u * 0.28,
+                        2.0,
+                        CH_COLOURS[c],
+                    );
+                }
+            }
+        }
+        txt_right(&label, card.x + card.w - pad, y, size * 0.9, DIM, false);
+    }
     let novice = if meals < NOVICE_MEALS {
         "  ·  still a novice eater"
     } else {
@@ -1738,14 +1919,10 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
     for i in 0..b.len() {
         let role = a.genome.types[b.ntype[i] as usize].role;
         let base = match role {
-            Role::Sensor(s) if s < 6 => {
-                if s < 3 {
-                    COLOUR_A
-                } else {
-                    COLOUR_B
-                }
-            }
-            Role::Sensor(_) => VIOLET,
+            Role::Sensor(s) => match input_pixel(s as usize) {
+                Some((_, c)) => CH_COLOURS[c],
+                None => VIOLET,
+            },
             Role::Motor(_) => AMBER,
             Role::Hidden => rgb(0xcbd5e1),
         };
@@ -1766,8 +1943,9 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
     let leg = (u * 0.55).max(9.5);
     let mut lx = r.x + pad;
     for (c, name, ring) in [
-        (COLOUR_A, "eye", true),
-        (COLOUR_B, "eye", true),
+        (CH_COLOURS[0], "red", true),
+        (CH_COLOURS[1], "green", true),
+        (CH_COLOURS[2], "blue pixel", true),
         (VIOLET, "hunger/taste", true),
         (AMBER, "wheel", true),
         (rgb(0xcbd5e1), "hidden", false),
@@ -1876,15 +2054,12 @@ async fn main() {
         // --- Top bar: controls ---
         let bar_h = u * 2.3;
         draw_rectangle(0.0, 0.0, sw, bar_h * 1.85, PANEL);
-        let learn = app.world.cfg.flip_period > 0;
+        let level = app.world.cfg.level;
+        let level_label = format!("Level {level}");
         let labels = [
             "",
             SPEEDS[app.speed].1,
-            if learn {
-                "Colours flip"
-            } else {
-                "Colours fixed"
-            },
+            level_label.as_str(),
             if app.show_world {
                 "World on"
             } else {
@@ -1928,18 +2103,13 @@ async fn main() {
         if button(rects[1], labels[1], font, false) {
             app.speed = (app.speed + 1) % SPEEDS.len();
         }
-        if button(rects[2], labels[2], font, learn) {
-            // An environmental lever, applied live to the running world.
-            app.world.cfg.flip_period = if learn {
-                0
-            } else {
-                Config::preset_learn().flip_period
-            };
-            app.toast(if learn {
-                "Edible colour now stays fixed"
-            } else {
-                "Edible colour now swaps every 2500 ticks: learning pays"
-            });
+        if button(rects[2], labels[2], font, false) {
+            // The environment, raised by hand and applied live: the agents
+            // stay and have to cope. After the last level, back to 1.
+            let next = level % MAX_LEVEL + 1;
+            app.world.set_level(next);
+            let (name, desc) = level_info(next);
+            app.toast(&format!("Level {next} · {name}: {desc}"));
         }
         if button(rects[3], labels[3], font, !app.show_world) {
             app.show_world = !app.show_world;
@@ -1957,8 +2127,7 @@ async fn main() {
             app.toast("Saved");
         }
         if button(rects[5], labels[5], font, false) {
-            let preset = if learn { "learn" } else { "forage" };
-            app.world = new_world(preset);
+            app.world = new_world(level);
             app.history.clear();
             app.selected = None;
             app.show.clear();
@@ -1981,8 +2150,14 @@ async fn main() {
             sx += txt_c(label, sx, sy, ss, DIM, false) + ss * 1.4;
         }
         if !app.show_world {
-            let edible = if w.good_kind == 0 { COLOUR_A } else { COLOUR_B };
-            draw_circle(sx + ss * 0.4, sy, ss * 0.35, edible);
+            let edible = kind_colour(&w.cfg, w.good_kind);
+            draw_item(
+                sx + ss * 0.4,
+                sy,
+                ss * 0.4,
+                edible,
+                w.cfg.banded_b && w.good_kind == 1,
+            );
             txt_c("edible", sx + ss * 1.1, sy, ss, DIM, false);
         }
 

@@ -10,7 +10,7 @@
 //! * Structural plasticity: neurons that are active together and close on
 //!   the sheet grow new synapses; weak old synapses are pruned.
 
-use crate::genome::{Genome, Role, N_MOTORS, N_SENSORS};
+use crate::genome::{Genome, Role, N_MOTORS};
 use crate::rng::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +38,8 @@ pub struct Brain {
     pub rate: Vec<f32>,
     pub input: Vec<f32>,
     pub out: Vec<Vec<Synapse>>,
-    pub sensor_neurons: Vec<Vec<u16>>,
+    /// (neuron, input it reads) for every sensor neuron.
+    pub sensor_neurons: Vec<(u16, u16)>,
     pub motor_neurons: Vec<Vec<u16>>,
     pub dopamine: f32,
     pub spikes_last_tick: u32,
@@ -62,7 +63,7 @@ impl Brain {
     pub fn develop(g: &Genome, rng: &mut Rng) -> Brain {
         let mut ntype = Vec::new();
         let mut pos = Vec::new();
-        let mut sensor_neurons = vec![Vec::new(); N_SENSORS];
+        let mut sensor_neurons = Vec::new();
         let mut motor_neurons = vec![Vec::new(); N_MOTORS];
         let mut by_type: Vec<Vec<u16>> = vec![Vec::new(); g.types.len()];
 
@@ -75,7 +76,7 @@ impl Brain {
                 pos.push((x, y));
                 by_type[ti].push(id);
                 match t.role {
-                    Role::Sensor(s) => sensor_neurons[s as usize].push(id),
+                    Role::Sensor(s) => sensor_neurons.push((id, s)),
                     Role::Motor(m) => motor_neurons[m as usize].push(id),
                     Role::Hidden => {}
                 }
@@ -157,12 +158,13 @@ impl Brain {
         self.out.iter().map(|o| o.len()).sum()
     }
 
-    /// One tick. `sensors` in [0,1]; `reward` is added to dopamine.
+    /// One tick. `sensors` = every world value in [0,1] (see
+    /// `genome::input_name`); `reward` is added to dopamine.
     /// Returns motor activity in [0,1] per motor channel.
     pub fn step(
         &mut self,
         g: &Genome,
-        sensors: &[f32; N_SENSORS],
+        sensors: &[f32],
         reward: f32,
         dopamine_decay: f32,
         structural_period: u32,
@@ -172,11 +174,9 @@ impl Brain {
         self.dopamine = self.dopamine * dopamine_decay + reward;
 
         // 1. Sensor drive.
-        for (s, ids) in self.sensor_neurons.iter().enumerate() {
-            let x = sensors[s];
-            for &i in ids {
-                self.input[i as usize] += self.gain[i as usize] * x;
-            }
+        for &(i, s) in &self.sensor_neurons {
+            let x = sensors.get(s as usize).copied().unwrap_or(0.0);
+            self.input[i as usize] += self.gain[i as usize] * x;
         }
 
         // 2. Membrane update and spikes.
@@ -318,10 +318,10 @@ mod tests {
     #[test]
     fn develops_and_runs() {
         let mut rng = Rng::new(11);
-        let g = Genome::random(&mut rng);
+        let g = Genome::random(&mut rng, 24);
         let mut b = Brain::develop(&g, &mut rng);
         assert_eq!(b.len(), g.total_neurons());
-        let sensors = [0.5f32; N_SENSORS];
+        let sensors = [0.5f32; 75];
         for _ in 0..1000 {
             let m = b.step(&g, &sensors, 0.0, 0.97, 50, &mut rng);
             assert!(m.iter().all(|x| x.is_finite() && *x >= 0.0 && *x <= 1.0));
@@ -333,7 +333,7 @@ mod tests {
     fn sensor_drives_motor_through_direct_rule() {
         use crate::genome::ConnRule;
         let mut rng = Rng::new(5);
-        let mut g = Genome::random(&mut rng);
+        let mut g = Genome::random(&mut rng, 24);
         g.rules.clear();
         for t in g.types.iter_mut() {
             t.noise = 0.0;
@@ -341,9 +341,12 @@ mod tests {
         let s0 = g
             .types
             .iter()
-            .find(|t| t.role == Role::Sensor(0))
-            .unwrap()
-            .id;
+            .find(|t| matches!(t.role, Role::Sensor(_)))
+            .unwrap();
+        let (s0, input) = match s0.role {
+            Role::Sensor(i) => (s0.id, i as usize),
+            _ => unreachable!(),
+        };
         let m0 = g
             .types
             .iter()
@@ -358,8 +361,8 @@ mod tests {
             radius: 10.0,
         });
         let mut b = Brain::develop(&g, &mut rng);
-        let mut on = [0.0f32; N_SENSORS];
-        on[0] = 1.0;
+        let mut on = [0.0f32; 75];
+        on[input] = 1.0;
         let mut m = [0.0; N_MOTORS];
         for _ in 0..200 {
             m = b.step(&g, &on, 0.0, 0.97, 0, &mut rng);

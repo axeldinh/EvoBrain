@@ -27,7 +27,29 @@ pub struct Config {
     /// This is the pressure that makes learning-within-life worth it.
     pub flip_period: u64,
 
+    // --- What things look like (set by the level) ---
+    /// Environment level (1..=MAX_LEVEL), raised by hand. See `apply_level`.
+    pub level: u8,
+    /// Base colour (RGB, 0..1) of food kind A and kind B.
+    pub colour_a: [f32; 3],
+    pub colour_b: [f32; 3],
+    /// Each item's colour is shifted by up to this much per channel.
+    pub colour_jitter: f32,
+    /// Kind B has a dark core (a pattern, seen only up close).
+    pub banded_b: bool,
+    /// Colour of empty space on the retina, and per-pixel noise on top.
+    pub background: [f32; 3],
+    pub retina_noise: f32,
+    /// Rocks: inedible clutter that looks a bit like food.
+    pub rock_count: usize,
+    pub rock_radius: f32,
+    pub rock_colour: [f32; 3],
+    /// Visual radius of a food item.
+    pub item_radius: f32,
+
     // --- Bodies ---
+    /// Width of the retina in pixels (each with red, green, blue).
+    pub retina_pixels: usize,
     pub eat_radius: f32,
     pub eye_range: f32,
     /// Half field of view, radians.
@@ -78,6 +100,19 @@ impl Default for Config {
             poison_energy: -25.0,
             flip_period: 0,
 
+            level: 1,
+            colour_a: [0.95, 0.25, 0.2],
+            colour_b: [0.2, 0.45, 1.0],
+            colour_jitter: 0.0,
+            banded_b: false,
+            background: [0.05, 0.05, 0.08],
+            retina_noise: 0.0,
+            rock_count: 0,
+            rock_radius: 7.0,
+            rock_colour: [0.6, 0.55, 0.45],
+            item_radius: 3.0,
+
+            retina_pixels: 12,
             eat_radius: 5.0,
             eye_range: 60.0,
             eye_half_fov: 1.05, // ~60 degrees
@@ -105,18 +140,81 @@ impl Default for Config {
     }
 }
 
+pub const MAX_LEVEL: u8 = 6;
+
+/// Short name and one-line description of each level.
+pub fn level_info(level: u8) -> (&'static str, &'static str) {
+    match level {
+        1 => ("Colours", "Red food, blue food: one is edible"),
+        2 => ("Hues", "Red-orange vs purple, each item a bit different"),
+        3 => ("Shades", "Orange vs yellow-green: compare red with green"),
+        4 => ("Patterns", "Same colour: poison has a dark core"),
+        5 => ("Clutter", "Patterns, plus rocks that look a bit like food"),
+        _ => ("Switch", "Clutter, and which kind is edible swaps"),
+    }
+}
+
 impl Config {
-    /// Stage 1: edible colour never changes. Hard-wired foraging can win.
-    pub fn preset_forage() -> Self {
-        Config::default()
+    /// Set the environment of a level, keeping every other setting. Levels
+    /// only change what the world looks like and how it behaves; they never
+    /// tell an agent what to do. Each step is small: a lineage that copes
+    /// with one level has a chance at the next.
+    pub fn apply_level(&mut self, level: u8) {
+        let level = level.clamp(1, MAX_LEVEL);
+        let d = Config::default();
+        self.level = level;
+        self.colour_a = d.colour_a;
+        self.colour_b = d.colour_b;
+        self.colour_jitter = d.colour_jitter;
+        self.banded_b = d.banded_b;
+        self.retina_noise = d.retina_noise;
+        self.rock_count = d.rock_count;
+        self.flip_period = d.flip_period;
+        if level >= 2 {
+            // Each item's colour shifts by up to 0.08, and the eyes are noisy.
+            self.colour_a = [0.95, 0.4, 0.2];
+            self.colour_b = [0.5, 0.35, 0.85];
+            self.colour_jitter = 0.08;
+            self.retina_noise = 0.03;
+        }
+        if level >= 3 {
+            // Brightness falls with distance, so one channel alone is
+            // ambiguous (a far orange is as red as a near green); comparing
+            // red with green is not.
+            self.colour_a = [0.9, 0.55, 0.2];
+            self.colour_b = [0.6, 0.75, 0.25];
+        }
+        if level >= 4 {
+            // Same colour: only the pattern tells them apart, up close.
+            self.colour_a = [0.8, 0.55, 0.3];
+            self.colour_b = [0.8, 0.55, 0.3];
+            self.banded_b = true;
+        }
+        if level >= 5 {
+            self.rock_count = 120;
+        }
+        if level >= 6 {
+            self.flip_period = 2500;
+        }
     }
 
-    /// Stage 2: edible colour swaps regularly, faster than evolution can
-    /// track by itself. Only lineages that learn during life keep up.
+    pub fn at_level(level: u8) -> Self {
+        let mut c = Config::default();
+        c.apply_level(level);
+        c
+    }
+
+    /// Level 1: edible colour never changes. Hard-wired foraging can win.
+    pub fn preset_forage() -> Self {
+        Config::at_level(1)
+    }
+
+    /// Level 1 colours, but the edible one swaps regularly, faster than
+    /// evolution can track by itself. Only lineages that learn keep up.
     pub fn preset_learn() -> Self {
         Config {
             flip_period: 2500,
-            ..Config::default()
+            ..Config::at_level(1)
         }
     }
 
@@ -133,7 +231,11 @@ impl Config {
         match name {
             "forage" => Some(Self::preset_forage()),
             "learn" => Some(Self::preset_learn()),
-            _ => None,
+            _ => name
+                .strip_prefix("level")
+                .and_then(|n| n.parse::<u8>().ok())
+                .filter(|n| (1..=MAX_LEVEL).contains(n))
+                .map(Self::at_level),
         }
     }
 }
