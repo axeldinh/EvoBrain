@@ -343,6 +343,14 @@ A probe level where the spotted kind's rim is no brighter than the plain
 kind (the spot then makes it darker on average, so the brightness cue
 points the other way) would tell.
 
+**Probe (Dec 2026).** `evobrain probe` (frozen population, changed world,
+measurement only, as in §5.9). Lineage B's level-14 brains keep ×1.9–×3.1
+when the brightness cues point the wrong way, but drop to ×0.31 when the
+plain kind is as dark as the spot (×0.21 with no spots at all): they
+avoid dark pixels. A one-pixel reflex again. Next shape step: two kinds
+with the same pixel values in a different order (bright rim + dark middle
+vs dark rim + bright middle), so no single pixel tells them apart.
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

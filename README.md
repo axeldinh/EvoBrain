@@ -211,6 +211,21 @@ colours swapping every 2500 ticks).
   wiring could compute "bright sides minus dark middle", or just react to
   the spotted kind's brighter rim (a one-pixel cue): not settled yet.
 
+- **Probes: pattern or one pixel?** `evobrain probe` freezes a saved
+  population (no births, no newcomers) and changes the world to test what
+  its brains use. Lineage B's level-14 brains (×2.8 at level 14):
+  - edible plain kind made *brighter* (peak and average) than the spotted
+    poison: still ×1.9–×3.1, though without spots the same brains prefer
+    the dimmer kind (×0.72). So the spot drives the choice, not the bright
+    rim.
+  - plain kind made *dark* (0.19, as dark as the spot): ×0.31, the same as
+    a plain dark kind with no spots anywhere (×0.21).
+  So they avoid anything darker than the ground: a one-pixel dark-spot
+  reflex, not a bright–dark–bright pattern detector. The "same average
+  grey" levels still leave that cue (the spot is the darkest thing in
+  sight). A true pattern level needs both kinds to show the same pixel
+  values in a different order.
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
@@ -265,6 +280,9 @@ cargo run --release -p evobrain-cli -- run --preset level1 --ticks 2000000 \
     --csv log.csv --save world.json                 # long headless run
 cargo run --release -p evobrain-cli -- run --load world.json --level 2   # resume, harder
 cargo run --release -p evobrain-cli -- bench --drive 0  # brain speed, new vs old update
+# What does a saved population rely on? Freeze it and change the world:
+cargo run --release -p evobrain-cli -- probe --load world.json --level 14 \
+    --set 'colour_a=[0.19,0.19,0.19]' --ticks 6000
 ```
 
 ## Releases
