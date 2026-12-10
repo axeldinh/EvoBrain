@@ -976,6 +976,14 @@ mod tests {
     }
 
     #[test]
+    fn every_level_has_its_own_name() {
+        use crate::config::{level_info, MAX_LEVEL};
+        let names: std::collections::HashSet<&str> =
+            (1..=MAX_LEVEL).map(|l| level_info(l).0).collect();
+        assert_eq!(names.len(), MAX_LEVEL as usize);
+    }
+
+    #[test]
     fn inside_out_leaves_no_one_pixel_cue() {
         // Levels 17–20: the one-pixel cue shrinks to nothing; at 20 both
         // kinds show the same greys in equal shares.

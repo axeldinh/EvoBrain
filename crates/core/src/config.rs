@@ -206,9 +206,19 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
             "Same average, smaller",
             "Smaller items: the spot is seen from closer",
         ),
-        _ => (
+        16 => (
             "Same average, small",
             "Small items: the spot is seen up close only",
+        ),
+        17 => (
+            "Lit middle",
+            "The plain kind gets a bright middle; the spotted kind keeps its dark one",
+        ),
+        18 => ("Dim rim", "The plain kind's rim dims"),
+        19 => ("Dark rim", "Its rim darkens: nearly as dark as the spot"),
+        _ => (
+            "Inside out",
+            "Same greys: one kind dark-bright-dark, the other bright-dark-bright",
         ),
     }
 }

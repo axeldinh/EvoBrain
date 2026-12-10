@@ -363,6 +363,20 @@ They compare pixels across the eye, not fixate and check the middle.
 Receptive-field stats still show few hidden neurons fed by the eye: the
 comparison seems to happen in sheets wired to the wheels.
 
+**M4, part 1 (Dec 2026).** `camera` module (gaze = crop; turning pans,
+driving zooms; light adaptation) and `evobrain watch` (image folders;
+fps, spikes per frame, sensor spikes per pixel, CSV, strip image). About
+19,000 frames/s for a 181-neuron brain at 4 ticks per frame. The level-20
+brain tracks a food-pattern object on synthetic frames (gaze 0.07 from it,
+zoom 0.65) and keeps away from a poison-pattern one (0.20, zoom 0.80).
+
+**M4, part 2 (Dec 2026).** App Camera tab: webcam via `nokhwa` on macOS
+and Windows (background thread, latest frame only, shrunk to 320 px),
+the selected or best agent watching through its camera eye, gaze
+overlay, retina, sensor spikes per pixel, camera and brain fps, Good /
+Bad dopamine buttons. `EVOBRAIN_FAKE_CAMERA=1` for a synthetic camera on
+any platform. Android camera: later (JNI).
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

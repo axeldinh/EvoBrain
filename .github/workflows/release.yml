@@ -104,6 +104,7 @@ jobs:
             <key>CFBundleVersion</key><string>1</string>
             <key>LSMinimumSystemVersion</key><string>11.0</string>
             <key>NSHighResolutionCapable</key><true/>
+            <key>NSCameraUsageDescription</key><string>The Camera tab lets an evolved brain watch your camera. Nothing is recorded or saved.</string>
           </dict></plist>
           PLIST
           codesign --force --deep -s - $app

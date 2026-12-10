@@ -7,8 +7,10 @@
 //! * [`world`]: the 2D environment, bodies, energy, death and reproduction.
 //! * [`config`]: the environmental levers (the only thing we design).
 //! * [`stats`]: read-only measurements.
+//! * [`camera`]: a brain from the arena watching real images.
 
 pub mod brain;
+pub mod camera;
 pub mod config;
 pub mod genome;
 pub mod rng;

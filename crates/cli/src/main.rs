@@ -26,6 +26,7 @@ fn main() {
         "run" => run(&args),
         "bench" => bench(&args),
         "probe" => probe(&args),
+        "watch" => watch(&args),
         "config" => {
             let preset = arg(&args, "--preset").unwrap_or_else(|| "forage".into());
             let cfg =
@@ -39,7 +40,8 @@ fn main() {
                  \x20            [--csv log.csv] [--save world.json] [--load world.json] [--config cfg.json]\n\
                  evobrain config [--preset NAME]   print an editable config\n\
                  evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense synapse updates\n\
-                 evobrain probe --load FILE [--level N] [--set key=json]... [--ticks N]   test a frozen population in a changed world"
+                 evobrain probe --load FILE [--level N] [--set key=json]... [--ticks N]   test a frozen population in a changed world\n\
+                 evobrain watch --load FILE --images DIR [--agent ID] [--ticks N] [--loops N] [--csv FILE] [--strip FILE.png] [--no-adapt]   a saved brain watches images"
             );
         }
     }
@@ -302,4 +304,170 @@ fn probe(args: &[String]) {
         bad,
         sel
     );
+}
+
+/// A saved brain watches a folder of images (PNG/JPEG, in name order)
+/// through its camera eye (`evobrain_core::camera`). Prints speed, spikes
+/// per frame and how often the sensors of each retina pixel fire; can
+/// write a CSV per frame and a strip image (one row per frame: what the
+/// eye saw, then where the gaze was on the frame).
+fn watch(args: &[String]) {
+    use evobrain_core::camera::{Frame, Watcher};
+    let path = arg(args, "--load").unwrap_or_else(|| die("watch needs --load FILE"));
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    let world = World::from_json(&text).unwrap_or_else(|e| die(&format!("{path}: {e}")));
+    let dir = arg(args, "--images").unwrap_or_else(|| die("watch needs --images DIR"));
+    let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&dir)
+        .unwrap_or_else(|e| die(&format!("{dir}: {e}")))
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_lowercase();
+            matches!(ext.as_str(), "png" | "jpg" | "jpeg")
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        die(&format!("{dir}: no PNG or JPEG images"));
+    }
+    // Frames as greyscale, at most 320 pixels wide (plenty for the eye).
+    let frames: Vec<(usize, usize, Vec<u8>)> = files
+        .iter()
+        .map(|p| {
+            let img = image::open(p).unwrap_or_else(|e| die(&format!("{}: {e}", p.display())));
+            let img = if img.width() > 320 {
+                img.thumbnail(320, 320 * img.height() / img.width().max(1))
+            } else {
+                img
+            };
+            let g = img.to_luma8();
+            (g.width() as usize, g.height() as usize, g.into_raw())
+        })
+        .collect();
+
+    // The agent: --agent ID, or the one with the best meal record.
+    let agent = match arg(args, "--agent") {
+        Some(id) => {
+            let id: u64 = id.parse().unwrap_or_else(|_| die("bad agent id"));
+            world
+                .agents
+                .iter()
+                .find(|a| a.id == id)
+                .unwrap_or_else(|| die(&format!("no agent {id}")))
+        }
+        None => world
+            .agents
+            .iter()
+            .max_by_key(|a| a.ate_good as i64 - a.ate_bad as i64)
+            .unwrap_or_else(|| die("no agents in this world")),
+    };
+    let ticks: u32 = arg(args, "--ticks")
+        .map(|s| s.parse().unwrap_or_else(|_| die("bad ticks")))
+        .unwrap_or(4);
+    let loops: usize = arg(args, "--loops")
+        .map(|s| s.parse().unwrap_or_else(|_| die("bad loops")))
+        .unwrap_or(1);
+    let mut w = Watcher::new(agent, &world.cfg);
+    w.adapt = !args.iter().any(|a| a == "--no-adapt");
+    println!(
+        "agent {} (generation {}, {} good / {} poison meals, {} neurons) watches {} images × {} loops, {} ticks per frame",
+        agent.id,
+        agent.generation,
+        agent.ate_good,
+        agent.ate_bad,
+        agent.brain.len(),
+        frames.len(),
+        loops,
+        ticks
+    );
+
+    let mut csv = arg(args, "--csv").map(|p| {
+        let mut f = std::fs::File::create(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        let px = world.cfg.retina_pixels;
+        let cols: Vec<String> = (0..px).map(|p| format!("pixel{p}")).collect();
+        writeln!(
+            f,
+            "frame,image,gaze_x,gaze_width,spikes,left,right,{}",
+            cols.join(",")
+        )
+        .unwrap();
+        f
+    });
+    let mut rows: Vec<(Vec<f32>, f32, f32)> = Vec::new();
+    let t0 = Instant::now();
+    for _ in 0..loops {
+        for (k, (fw, fh, luma)) in frames.iter().enumerate() {
+            let frame = Frame {
+                width: *fw,
+                height: *fh,
+                luma,
+            };
+            let look = w.look(&frame, ticks, 0.0);
+            let retina = w.retina();
+            if let Some(f) = csv.as_mut() {
+                let vals: Vec<String> = retina.iter().map(|v| format!("{v:.3}")).collect();
+                writeln!(
+                    f,
+                    "{},{},{:.4},{:.4},{},{:.3},{:.3},{}",
+                    w.frames - 1,
+                    files[k].file_name().and_then(|n| n.to_str()).unwrap_or(""),
+                    look.gaze.x,
+                    look.gaze.width,
+                    look.spikes,
+                    look.motors[0],
+                    look.motors[1],
+                    vals.join(",")
+                )
+                .unwrap();
+            }
+            rows.push((retina, look.gaze.x, look.gaze.width));
+        }
+    }
+    let secs = t0.elapsed().as_secs_f64().max(1e-9);
+    println!(
+        "{} frames in {:.2} s: {:.0} frames/s, {:.0} brain ticks/s, {:.1} spikes per frame",
+        w.frames,
+        secs,
+        w.frames as f64 / secs,
+        w.ticks as f64 / secs,
+        w.spikes as f64 / w.frames.max(1) as f64
+    );
+    let max = w.pixel_spikes.iter().copied().max().unwrap_or(0).max(1);
+    let bars = ['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let heat: String = w
+        .pixel_spikes
+        .iter()
+        .map(|&c| bars[(c * 8 / max) as usize])
+        .collect();
+    println!("sensor spikes per pixel (left → right): {heat}");
+
+    if let Some(p) = arg(args, "--strip") {
+        // One row per frame: the retina (8 px per pixel), a gap, then the
+        // frame's width (96 px) with the gaze drawn on it.
+        let px = world.cfg.retina_pixels;
+        let (cell, gap, bar) = (8u32, 6u32, 96u32);
+        let width = px as u32 * cell + gap + bar;
+        let height = rows.len() as u32 * 2;
+        let mut img = image::GrayImage::new(width, height.max(1));
+        for (r, (retina, gx, gw)) in rows.iter().enumerate() {
+            for y in [r as u32 * 2, r as u32 * 2 + 1] {
+                for (i, v) in retina.iter().enumerate() {
+                    for dx in 0..cell {
+                        img.put_pixel(i as u32 * cell + dx, y, image::Luma([(v * 255.0) as u8]));
+                    }
+                }
+                let (a, b) = ((gx - gw / 2.0) * bar as f32, (gx + gw / 2.0) * bar as f32);
+                for x in 0..bar {
+                    let inside = (x as f32) >= a && (x as f32) < b;
+                    let v = if inside { 220 } else { 40 };
+                    img.put_pixel(px as u32 * cell + gap + x, y, image::Luma([v]));
+                }
+            }
+        }
+        img.save(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
+        println!("strip saved to {p}");
+    }
 }

@@ -1,0 +1,300 @@
+//! The camera eye: a brain from the arena looking at real images.
+//!
+//! A brain keeps its body: its eye reads a crop of the frame (the *gaze*)
+//! as one horizontal band, split into its retina pixels, exactly as many as
+//! in the arena. Turning pans the gaze left or right; driving forward faster
+//! than a quarter of full speed (about how fast agents cruise) zooms in,
+//! slower zooms out. The gaze starts on the middle half of the frame. Body senses are neutral
+//! (half hungry, no taste). Dopamine only comes from outside (`reward`), for
+//! example from the user tapping the screen.
+//!
+//! Light adaptation (on by default): each pixel is shown relative to the
+//! mean of the band, around the arena's ground grey (0.5), as a retina
+//! adapts to the light. A dark room and a bright one then look alike.
+
+use crate::brain::Brain;
+use crate::config::Config;
+use crate::genome::{input_pixel, Genome, CHANNELS, N_BODY};
+use crate::rng::Rng;
+use crate::world::Agent;
+use serde::{Deserialize, Serialize};
+
+/// A greyscale image, row by row, one byte per pixel (0 = black).
+pub struct Frame<'a> {
+    pub width: usize,
+    pub height: usize,
+    pub luma: &'a [u8],
+}
+
+/// Where the eye looks: the crop's centre and width, both as shares of the
+/// frame's width. The band is centred vertically.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Gaze {
+    pub x: f32,
+    pub width: f32,
+}
+
+/// Narrowest crop (most zoomed in), as a share of the frame's width.
+pub const MIN_WIDTH: f32 = 0.1;
+/// Height of the band the 1D eye reads, as a share of the crop's width.
+pub const BAND: f32 = 0.15;
+/// How fast driving zooms (per tick, at full speed).
+pub const ZOOM_RATE: f32 = 0.02;
+/// Drive (mean wheel activity, 0..1) at which the zoom holds still.
+pub const ZOOM_NEUTRAL: f32 = 0.25;
+/// At most this many samples per retina pixel, each way.
+const SAMPLES: usize = 12;
+
+impl Default for Gaze {
+    fn default() -> Self {
+        Gaze { x: 0.5, width: 0.5 }
+    }
+}
+
+impl Gaze {
+    /// Move the gaze with the wheels, as the body would move in the arena:
+    /// turning by the eye's whole field of view pans one crop width.
+    pub fn steer(&mut self, left: f32, right: f32, cfg: &Config) {
+        let turn = cfg.turn_rate * (right - left);
+        // Right wheel faster = turning left = looking further left.
+        self.x -= turn / (2.0 * cfg.eye_half_fov) * self.width;
+        let speed = 0.5 * (left + right);
+        self.width =
+            (self.width * (-ZOOM_RATE * (speed - ZOOM_NEUTRAL)).exp()).clamp(MIN_WIDTH, 1.0);
+        self.x = self.x.clamp(self.width / 2.0, 1.0 - self.width / 2.0);
+    }
+}
+
+/// Fill `out` (retina pixels × 3 channels) with what the eye sees of the
+/// frame through `gaze`: the mean grey of each column of the band, in
+/// [0,1], on all three channels (greyscale).
+pub fn camera_retina(frame: &Frame, gaze: Gaze, adapt: bool, out: &mut [f32]) {
+    let px = out.len() / CHANNELS.len();
+    if px == 0 || frame.width == 0 || frame.height == 0 {
+        return;
+    }
+    let (fw, fh) = (frame.width as f32, frame.height as f32);
+    let x0 = (gaze.x - gaze.width / 2.0) * fw;
+    let col_w = gaze.width * fw / px as f32;
+    let band = (BAND * gaze.width * fw).clamp(1.0, fh);
+    let y0 = (fh - band) / 2.0;
+    let mut values = vec![0.0f32; px];
+    for (p, v) in values.iter_mut().enumerate() {
+        let nx = (col_w.ceil() as usize).clamp(1, SAMPLES);
+        let ny = (band.ceil() as usize).clamp(1, SAMPLES);
+        let mut sum = 0u32;
+        for i in 0..nx {
+            let x = x0 + col_w * (p as f32 + (i as f32 + 0.5) / nx as f32);
+            let xi = (x as usize).min(frame.width - 1);
+            for j in 0..ny {
+                let y = y0 + band * (j as f32 + 0.5) / ny as f32;
+                let yi = (y as usize).min(frame.height - 1);
+                sum += frame.luma[yi * frame.width + xi] as u32;
+            }
+        }
+        *v = sum as f32 / (nx * ny) as f32 / 255.0;
+    }
+    if adapt {
+        let mean = values.iter().sum::<f32>() / px as f32;
+        for v in values.iter_mut() {
+            *v = (0.5 + (*v - mean)).clamp(0.0, 1.0);
+        }
+    }
+    for (p, v) in values.iter().enumerate() {
+        out[p * 3..p * 3 + 3].fill(*v);
+    }
+}
+
+/// One brain watching frames: a copy of an agent, its gaze, and stats.
+pub struct Watcher {
+    pub genome: Genome,
+    pub brain: Brain,
+    pub rng: Rng,
+    pub cfg: Config,
+    pub gaze: Gaze,
+    /// Light adaptation (see module docs).
+    pub adapt: bool,
+    /// World values of the last tick: body senses, then the retina.
+    pub inputs: Vec<f32>,
+    pub motors: [f32; 2],
+    // Stats.
+    pub frames: u64,
+    pub ticks: u64,
+    pub spikes: u64,
+    /// Spikes of the sensor neurons reading each retina pixel.
+    pub pixel_spikes: Vec<u64>,
+}
+
+/// What one frame did.
+#[derive(Clone, Debug)]
+pub struct Look {
+    pub spikes: u32,
+    pub motors: [f32; 2],
+    pub gaze: Gaze,
+}
+
+impl Watcher {
+    /// Copy an agent (its genome, brain as it is now, and random stream).
+    pub fn new(agent: &Agent, cfg: &Config) -> Watcher {
+        let px = cfg.retina_pixels;
+        let mut inputs = vec![0.0; crate::genome::n_inputs(px)];
+        inputs[0] = 0.5; // half hungry, no taste
+        Watcher {
+            genome: agent.genome.clone(),
+            brain: agent.brain.clone(),
+            rng: agent.rng.clone(),
+            cfg: cfg.clone(),
+            gaze: Gaze::default(),
+            adapt: true,
+            inputs,
+            motors: [0.0; 2],
+            frames: 0,
+            ticks: 0,
+            spikes: 0,
+            pixel_spikes: vec![0; px],
+        }
+    }
+
+    /// Look at one frame for `ticks` brain ticks (the gaze moves between
+    /// them). `reward` goes to dopamine on the first tick.
+    pub fn look(&mut self, frame: &Frame, ticks: u32, reward: f32) -> Look {
+        let mut spikes = 0;
+        for t in 0..ticks.max(1) {
+            camera_retina(frame, self.gaze, self.adapt, &mut self.inputs[N_BODY..]);
+            let m = self.brain.step(
+                &self.genome,
+                &self.inputs,
+                if t == 0 { reward } else { 0.0 },
+                self.cfg.dopamine_decay,
+                self.cfg.structural_period,
+                &mut self.rng,
+            );
+            self.motors = [m[0], m[1]];
+            self.gaze.steer(m[0], m[1], &self.cfg);
+            spikes += self.brain.spikes_last_tick;
+            for &(n, input) in &self.brain.sensor_neurons {
+                if self.brain.spiked[n as usize] {
+                    if let Some((p, _)) = input_pixel(input as usize) {
+                        if let Some(c) = self.pixel_spikes.get_mut(p) {
+                            *c += 1;
+                        }
+                    }
+                }
+            }
+            self.ticks += 1;
+        }
+        self.frames += 1;
+        self.spikes += spikes as u64;
+        Look {
+            spikes,
+            motors: self.motors,
+            gaze: self.gaze,
+        }
+    }
+
+    /// The retina as last seen (one grey per pixel).
+    pub fn retina(&self) -> Vec<f32> {
+        self.inputs[N_BODY..].iter().step_by(3).copied().collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(w: usize, h: usize, f: impl Fn(usize, usize) -> u8) -> Vec<u8> {
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (x, y)))
+            .map(|(x, y)| f(x, y))
+            .collect()
+    }
+
+    #[test]
+    fn retina_reads_the_band_left_to_right() {
+        // Left half white, right half black.
+        let luma = frame(64, 48, |x, _| if x < 32 { 255 } else { 0 });
+        let f = Frame {
+            width: 64,
+            height: 48,
+            luma: &luma,
+        };
+        let mut out = vec![0.0; 12 * 3];
+        let whole = Gaze { x: 0.5, width: 1.0 };
+        camera_retina(&f, whole, false, &mut out);
+        assert!(out[..6 * 3].iter().all(|&v| v > 0.99), "{out:?}");
+        assert!(out[6 * 3..].iter().all(|&v| v < 0.01), "{out:?}");
+        // Adapted: around the ground's grey.
+        camera_retina(&f, whole, true, &mut out);
+        assert!((out[0] - 1.0).abs() < 1e-6 && (out[33] - 0.0).abs() < 1e-6);
+        // Zoomed on the left quarter: all white, then grey when adapted.
+        camera_retina(
+            &f,
+            Gaze {
+                x: 0.125,
+                width: 0.25,
+            },
+            false,
+            &mut out,
+        );
+        assert!(out.iter().all(|&v| v > 0.99));
+        camera_retina(
+            &f,
+            Gaze {
+                x: 0.125,
+                width: 0.25,
+            },
+            true,
+            &mut out,
+        );
+        assert!(out.iter().all(|&v| (v - 0.5).abs() < 1e-6));
+    }
+
+    #[test]
+    fn wheels_pan_and_zoom_the_gaze() {
+        let cfg = Config::default();
+        let mut g = Gaze { x: 0.5, width: 0.5 };
+        g.steer(0.0, 1.0, &cfg); // turn left
+        assert!(g.x < 0.5);
+        let mut g = Gaze { x: 0.5, width: 0.5 };
+        g.steer(1.0, 0.0, &cfg); // turn right
+        assert!(g.x > 0.5);
+        let mut g = Gaze { x: 0.5, width: 0.5 };
+        for _ in 0..100 {
+            g.steer(1.0, 1.0, &cfg); // full speed: zoom in
+        }
+        assert!(g.width < 0.5 && g.width >= MIN_WIDTH);
+        for _ in 0..1000 {
+            g.steer(0.0, 0.0, &cfg); // stopped: zoom out
+        }
+        assert_eq!(g.width, 1.0);
+        // The crop stays inside the frame.
+        let mut g = Gaze { x: 0.5, width: 0.3 };
+        for _ in 0..1000 {
+            g.steer(0.0, 1.0, &cfg);
+        }
+        assert!((g.x - g.width / 2.0).abs() < 1e-6, "{g:?}");
+    }
+
+    #[test]
+    fn a_saved_brain_can_watch() {
+        let mut w = crate::World::new(Config::at_level(7), 3);
+        for _ in 0..200 {
+            w.step();
+        }
+        let a = w.agents[0].clone();
+        let mut watcher = Watcher::new(&a, &w.cfg);
+        let luma = frame(80, 60, |x, y| ((x * 3 + y) % 256) as u8);
+        let f = Frame {
+            width: 80,
+            height: 60,
+            luma: &luma,
+        };
+        for _ in 0..20 {
+            watcher.look(&f, 4, 0.0);
+        }
+        assert_eq!(watcher.frames, 20);
+        assert_eq!(watcher.ticks, 80);
+        assert_eq!(watcher.retina().len(), w.cfg.retina_pixels);
+        assert!(watcher.gaze.width >= MIN_WIDTH && watcher.gaze.width <= 1.0);
+    }
+}
