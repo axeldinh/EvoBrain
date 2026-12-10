@@ -251,6 +251,20 @@ colours swapping every 2500 ticks).
   (bright–dark–bright) it stays away (0.20) and zoomed out (0.80). The
   arena's approach-and-avoid carries over to images it never saw.
 
+## Eye rows (a 2D eye)
+
+The eye is 1D by default: one row of `retina_pixels` pixels. The setting
+`retina_rows` (odd: 1, 3, 5…) adds rows above and below; pixels are
+square, so each row looks as far up or down as a column looks sideways.
+Rendering stays 1D: one ray per column, as before; each row is filled
+from that ray's nearest item. Items are round discs facing the eye (their
+spot a smaller disc in the middle), so a near item fills several rows and
+a far one only the middle row. The middle row is exactly the 1D eye, and
+its pixels keep their inputs at any number of rows, so rows can be
+switched on, raised or switched off under a living population (app:
+Settings › Eye rows; CLI: `--set retina_rows=3`). Sensor sheets have a
+`rows` gene (centred on the middle row; only rows the eye has count).
+
 ## The camera eye
 
 `evobrain_core::camera` lets any saved brain look at real images with the
@@ -285,7 +299,7 @@ the simulation.
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, share of learning without reward, Hebbian mix, homeostasis and normalisation genes, childhood length and share of children, learning/growth/mutation-rate genes | Do brains learn within a lifetime, and from what? |
 | Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
 | Brains | genome length (genes vs neurons), receptive fields (share of hidden neurons fed by the eye, their width, light-and-dark ones), tiled layers, neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
-| Eyes | level, one-pixel cue left (how much a single pixel still tells the kinds apart), sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
+| Eyes | level, eye rows, share of sensors off the middle row, sheet rows, one-pixel cue left (how much a single pixel still tells the kinds apart), sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
 
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
 poison lying): ×1 means no preference. It is the number to watch, because
