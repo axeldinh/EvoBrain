@@ -56,6 +56,10 @@ pub struct Config {
     pub photo_a: Option<String>,
     #[serde(default)]
     pub photo_b: Option<String>,
+    /// How much of an item with a photo is the photo (1) rather than its
+    /// colours and spot (0): blends one into the other in small steps.
+    #[serde(default = "one_f32")]
+    pub photo_mix: f32,
     /// A 360° photo all around instead of the plain background.
     #[serde(default)]
     pub panorama: Option<String>,
@@ -147,6 +151,7 @@ impl Default for Config {
             blind_pixels: Vec::new(),
             photo_a: None,
             photo_b: None,
+            photo_mix: 1.0,
             panorama: None,
             custom_photos: Vec::new(),
             background: [0.05, 0.05, 0.08],
@@ -187,7 +192,7 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 23;
+pub const MAX_LEVEL: u8 = 26;
 
 /// First level of the greyscale path (towards camera images).
 pub const FIRST_GREY_LEVEL: u8 = 7;
@@ -242,8 +247,17 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
             "Inside out",
             "Same greys: one kind dark-bright-dark, the other bright-dark-bright",
         ),
-        21 => ("Photos", "Real photos: a cat and a coffee cup"),
+        21 => (
+            "Photo hints",
+            "Level 20's patterns with a quarter of a photo in them",
+        ),
         22 => (
+            "Half photos",
+            "Half pattern, half photo: a cat and a coffee cup",
+        ),
+        23 => ("Mostly photos", "Three quarters photo"),
+        24 => ("Photos", "Real photos: a cat and a coffee cup"),
+        25 => (
             "Same-grey photos",
             "The cup with exactly the cat's greys: only the picture tells",
         ),
@@ -256,6 +270,10 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
 
 fn one_row() -> usize {
     1
+}
+
+fn one_f32() -> f32 {
+    1.0
 }
 
 impl Config {
@@ -281,6 +299,7 @@ impl Config {
         self.core_a = d.core_a;
         self.photo_a = d.photo_a.clone();
         self.photo_b = d.photo_b.clone();
+        self.photo_mix = d.photo_mix;
         self.panorama = d.panorama.clone();
         self.item_radius = d.item_radius;
         self.retina_noise = d.retina_noise;
@@ -423,27 +442,23 @@ impl Config {
         self.item_radius = 6.0;
     }
 
-    /// Levels 21–23: real photos (see `photo`). Kind A is the cat, kind B
-    /// the cup: as it is (21), then with exactly the cat's greys (22), then
-    /// in front of a brick-wall panorama (23). Big still items, harsh poison
-    /// and cheap brains, as on the other shape levels.
+    /// Levels 21–26: real photos (see `photo`). Kind A is the cat, kind B
+    /// the cup. They start as level 20's patterns with a quarter of the
+    /// photo blended in (21), then half (22), three quarters (23), all photo
+    /// (24); then the cup with exactly the cat's greys (25), then in front
+    /// of a brick-wall panorama (26). Big still items, harsh poison and
+    /// cheap brains, as on the other shape levels.
     fn apply_photo_level(&mut self, level: u8) {
-        self.shape_pressure();
-        self.item_radius = 6.0;
+        self.apply_inside_out_level(20);
         self.photo_a = Some("cat".into());
-        self.photo_b = Some(if level == 21 { "cup" } else { "cup_cat_greys" }.into());
-        self.panorama = (level >= 23).then(|| "bricks".into());
-        // Colours for drawing (the photos' mean greys).
-        for (kind, name) in [(0, self.photo_a.clone()), (1, self.photo_b.clone())] {
-            if let Some(p) = name.as_deref().and_then(|n| self.photo(n)) {
-                let m = p.disc_greys().2;
-                if kind == 0 {
-                    self.colour_a = [m; 3];
-                } else {
-                    self.colour_b = [m; 3];
-                }
-            }
-        }
+        self.photo_b = Some(if level <= 24 { "cup" } else { "cup_cat_greys" }.into());
+        self.photo_mix = match level {
+            21 => 0.25,
+            22 => 0.5,
+            23 => 0.75,
+            _ => 1.0,
+        };
+        self.panorama = (level >= 26).then(|| "bricks".into());
     }
 
     /// A photo by name: the world's own first, then the built-in ones.

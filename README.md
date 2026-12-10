@@ -121,15 +121,18 @@ world behaves; they never tell an agent what to do.
 | 18 Dim rim | the plain kind's rim dims | the darkest pixel barely works |
 | 19 Dark rim | its rim nearly as dark as the spot | hardly any single pixel works |
 | 20 Inside out | same greys in equal shares: one kind dark–bright–dark, the other bright–dark–bright | only the arrangement: several pixels |
-| 21 Photos | real photos: kind A a cat, kind B a coffee cup | anything that tells the two pictures apart |
-| 22 Same-grey photos | the cup with exactly the cat's greys | only the picture, not a single pixel |
-| 23 Photos on bricks | as 22, in front of a brick wall all around | the same, with a busy background |
+| 21 Photo hints | level 20's patterns with a quarter of a photo blended in: kind A a cat, kind B a coffee cup | the pattern, while the photo creeps in |
+| 22 Half photos | half pattern, half photo | pattern and photo |
+| 23 Mostly photos | three quarters photo | mostly the photo |
+| 24 Photos | the photos alone | anything that tells the two pictures apart |
+| 25 Same-grey photos | the cup with exactly the cat's greys | only the picture, not a single pixel |
+| 26 Photos on bricks | as 25, in front of a brick wall all around | the same, with a busy background |
 
-On levels 9–23 food stays still (time to look before eating), poison costs
+On levels 9–26 food stays still (time to look before eating), poison costs
 60 energy instead of 25, and neurons, synapses and spikes cost a quarter
 of the usual: looking carefully has to pay.
 
-Levels 7–23 start the path towards camera images
+Levels 7–26 start the path towards camera images
 ([docs/vision-roadmap.md](docs/vision-roadmap.md)). The eyes see in
 greyscale: every pixel shows its brightness on all three channels, so
 existing sensors keep working whichever channel they read. Far items fade
@@ -152,7 +155,7 @@ All in `Config` (`evobrain config` prints an editable file):
 | Neuron/synapse/spike costs | Small, efficient brains unless intelligence pays |
 | Food regrowth | Competition, carrying capacity |
 
-Presets: `level1` … `level23`, `forage` (= level 1) and `learn` (level 1
+Presets: `level1` … `level26`, `forage` (= level 1) and `learn` (level 1
 colours swapping every 2500 ticks).
 
 ## What happens (first runs, retina)
@@ -270,13 +273,15 @@ Settings › Eye rows; CLI: `--set retina_rows=3`). Sensor sheets have a
 ## Photos
 
 Items can show real photos and the background can be a 360° panorama
-(`photo_a`, `photo_b`, `panorama`; levels 21–23). Built in, all CC0, from
+(`photo_a`, `photo_b`, `panorama`; levels 21–26). `photo_mix` blends a
+photo with the item's own pattern, so levels 21–24 turn level 20's
+patterns into the photos in four steps. Built in, all CC0, from
 scikit-image's sample data (`crates/core/assets/make_photos.py`): Chelsea
 the cat (photo: Stefan van der Walt), a coffee cup (Rachel Michetti), the
 cup remapped to exactly the cat's greys, and a brick wall (cc0textures.com)
 tiled all around. A photo is seen through the same round disc as other
 items, with the same haze. Your own: `evobrain run --load world.json
---level 21 --photo-a my_cat.jpg --photo-b my_mug.jpg --panorama
+--level 24 --photo-a my_cat.jpg --photo-b my_mug.jpg --panorama
 my_room.jpg` (items: the centre square at 32×32 greys; panorama: a centre
 band at 360×60), kept in the world's config.
 

@@ -82,17 +82,28 @@ pub fn one_pixel_cue(cfg: &Config) -> f32 {
         (r.max(c), r.min(c), r * (1.0 - w) + c * w)
     };
     let photo = |name: &Option<String>| name.as_deref().and_then(|n| cfg.photo(n));
+    // A blend of photo and pattern: its greys, roughly (photo share m).
+    let m = cfg.photo_mix.clamp(0.0, 1.0);
+    let blend = |p: (f32, f32, f32), q: (f32, f32, f32)| {
+        (
+            p.0 * m + q.0 * (1.0 - m),
+            p.1 * m + q.1 * (1.0 - m),
+            p.2 * m + q.2 * (1.0 - m),
+        )
+    };
+    let pat_a = kind(cfg.colour_a, cfg.core_a);
+    let pat_b = kind(
+        cfg.colour_b,
+        cfg.banded_b
+            .then(|| cfg.colour_b.map(|x| x * cfg.core_darkness)),
+    );
     let a = match photo(&cfg.photo_a) {
-        Some(p) => p.disc_greys(),
-        None => kind(cfg.colour_a, cfg.core_a),
+        Some(p) => blend(p.disc_greys(), pat_a),
+        None => pat_a,
     };
     let b = match photo(&cfg.photo_b) {
-        Some(p) => p.disc_greys(),
-        None => kind(
-            cfg.colour_b,
-            cfg.banded_b
-                .then(|| cfg.colour_b.map(|x| x * cfg.core_darkness)),
-        ),
+        Some(p) => blend(p.disc_greys(), pat_b),
+        None => pat_b,
     };
     (a.0 - b.0)
         .abs()
@@ -784,12 +795,30 @@ fn render_retina(
                     None => bg,
                 };
                 let c = match hit[k] {
-                    // Photos: the picture through the disc.
-                    Some((u, w, _, _, Some(kind), bright)) => {
-                        let v = if row == eye.mid() { 0.0 } else { phi / w };
+                    // Photos: the picture through the disc, blended with
+                    // the item's own colours and spot (`photo_mix`).
+                    Some((u, w, rim, spot, Some(kind), bright)) => {
+                        let middle = row == eye.mid();
+                        let v = if middle { 0.0 } else { phi / w };
+                        let r2 = u * u + v * v;
                         match photos[kind as usize] {
-                            Some(_) if row != eye.mid() && u * u + v * v > 1.0 => back,
-                            Some(photo) => fade(photo.disc_sample(u, v), bright),
+                            Some(_) if !middle && r2 > 1.0 => back,
+                            Some(photo) => {
+                                // u grows to the left: mirror it so the
+                                // photo is seen the right way round.
+                                let ph = fade(photo.disc_sample(-u, v), bright);
+                                let in_spot = if middle {
+                                    u.abs() < cfg.core_width
+                                } else {
+                                    r2 < cw2
+                                };
+                                let pat = match spot {
+                                    Some(sc) if in_spot => sc,
+                                    _ => rim,
+                                };
+                                let m = cfg.photo_mix.clamp(0.0, 1.0);
+                                std::array::from_fn(|i| pat[i] * (1.0 - m) + ph[i] * m)
+                            }
                             None => back,
                         }
                     }
@@ -1126,7 +1155,7 @@ mod tests {
 
     #[test]
     fn photo_levels_show_photos_and_a_panorama() {
-        let mut cfg = Config::at_level(21);
+        let mut cfg = Config::at_level(24);
         cfg.retina_noise = 0.0;
         let cat = look(&cfg, vec![item(108.0, 100.0, 0)], vec![]);
         let cup = look(&cfg, vec![item(108.0, 100.0, 1)], vec![]);
@@ -1143,10 +1172,29 @@ mod tests {
             "cat vs cup"
         );
         // One-pixel cue: the raw photos differ, the same-grey ones do not.
-        assert!(one_pixel_cue(&Config::at_level(21)) > 0.02);
-        assert!(one_pixel_cue(&Config::at_level(22)) < 1e-6);
+        assert!(one_pixel_cue(&Config::at_level(24)) > 0.02);
+        assert!(one_pixel_cue(&Config::at_level(25)) < 1e-6);
+        // The ladder: a level-20 pattern turns into the photo step by step.
+        let mut prev = Config::at_level(20);
+        prev.retina_noise = 0.0;
+        prev.colour_jitter = 0.0;
+        let mut last = look(&prev, vec![item(108.0, 100.0, 0)], vec![]);
+        let mut gaps = Vec::new();
+        for level in 21..=24 {
+            let mut c = Config::at_level(level);
+            c.retina_noise = 0.0;
+            c.colour_jitter = 0.0;
+            let s = look(&c, vec![item(108.0, 100.0, 0)], vec![]);
+            gaps.push(s.iter().zip(&last).map(|(a, b)| (a - b).abs()).sum::<f32>());
+            last = s;
+        }
+        let first = gaps[0];
+        assert!(
+            first > 0.0 && gaps.iter().all(|g| (g - first).abs() < first * 0.2),
+            "{gaps:?}"
+        );
         // Panorama: with nothing in sight the eye sees bricks.
-        let mut cfg = Config::at_level(23);
+        let mut cfg = Config::at_level(26);
         cfg.retina_noise = 0.0;
         let empty = look(&cfg, vec![item(300.0, 300.0, 0)], vec![]);
         let px: Vec<f32> = (0..cfg.retina_pixels)
