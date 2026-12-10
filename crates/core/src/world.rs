@@ -56,6 +56,18 @@ pub fn is_banded(cfg: &Config, f: &Food) -> bool {
     cfg.banded_b && f.kind == 1
 }
 
+/// Distance from which an item's dark core covers a whole retina pixel
+/// (0 if no item has a core). Closer than this, the pattern can be seen;
+/// farther, it blurs into the item's average grey.
+pub fn pattern_range(cfg: &Config) -> f32 {
+    if !cfg.banded_b || cfg.retina_pixels == 0 {
+        return 0.0;
+    }
+    let pixel = 2.0 * cfg.eye_half_fov / cfg.retina_pixels as f32;
+    // Core angle ≈ 2 · width · radius / distance.
+    2.0 * cfg.core_width * cfg.item_radius / pixel
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Agent {
     pub id: u64,
@@ -641,10 +653,10 @@ fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out:
             depth[k] = d;
             let mut c = colour;
             if banded {
-                // Dark core: the middle third of the disc.
+                // Dark core: the middle of the disc (`core_width` of it).
                 let theta = half - (k as f32 + 0.5) * step;
-                if ((theta - rel) / w).abs() < 1.0 / 3.0 {
-                    c = c.map(|x| x * 0.25);
+                if ((theta - rel) / w).abs() < cfg.core_width {
+                    c = c.map(|x| x * cfg.core_darkness);
                 }
             }
             col[k] = if cfg.fade_to_background {
@@ -807,7 +819,12 @@ mod tests {
         // Light food stays lighter than the ground even far away, and dark
         // food darker: items fade into the ground's grey.
         let mid = N_BODY + (px / 2) * 3;
-        for (dist, kind, lighter) in [(10.0, 0, true), (55.0, 0, true), (10.0, 1, false), (55.0, 1, false)] {
+        for (dist, kind, lighter) in [
+            (10.0, 0, true),
+            (55.0, 0, true),
+            (10.0, 1, false),
+            (55.0, 1, false),
+        ] {
             let s = look(&cfg, vec![item(100.0 + dist, 100.0, kind)], vec![]);
             let v = s[mid].max(s[mid - 3]);
             let v = if lighter { v } else { s[mid].min(s[mid - 3]) };
@@ -835,7 +852,10 @@ mod tests {
             if let Some(&(x, y)) = start.get(&a.id) {
                 kids += 1;
                 assert_eq!(a.speed, 0.0);
-                assert!((a.x - x).abs() < 1e-3 && (a.y - y).abs() < 1e-3, "a child moved");
+                assert!(
+                    (a.x - x).abs() < 1e-3 && (a.y - y).abs() < 1e-3,
+                    "a child moved"
+                );
             }
         }
         assert!(kids > 0);
@@ -883,6 +903,34 @@ mod tests {
         assert!(side > 2.0 * centre, "{row:?}");
         let plain = look(&cfg, vec![item(108.0, 100.0, 0)], vec![]);
         assert!(plain[N_BODY + (px / 2) * 3] > 2.0 * centre);
+    }
+
+    #[test]
+    fn shape_ladder_takes_small_steps() {
+        // From level 9 to 15 the spotted kind's average grey (rim and spot
+        // together) moves towards the plain kind's until they are equal,
+        // and the pattern can be seen from less and less far, never closer
+        // than eating.
+        let average = |c: &Config| {
+            let rim = c.colour_b[0];
+            rim * (1.0 - c.core_width) + rim * c.core_darkness * c.core_width
+        };
+        let mut prev: Option<(f32, f32)> = None;
+        for level in 9..=15 {
+            let c = Config::at_level(level);
+            assert!(c.greyscale && c.banded_b && c.colour_b[0] <= 1.0);
+            let gap = (c.colour_a[0] - average(&c)).abs();
+            let range = pattern_range(&c);
+            assert!(range > c.eat_radius, "level {level}: {range}");
+            if let Some((g0, r0)) = prev {
+                assert!(gap <= g0 + 1e-6 && range <= r0, "level {level}");
+            }
+            if level >= 13 {
+                assert!(gap < 1e-5, "level {level}: same average grey");
+            }
+            prev = Some((gap, range));
+        }
+        assert_eq!(pattern_range(&Config::at_level(8)), 0.0);
     }
 
     #[test]

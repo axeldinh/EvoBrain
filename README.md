@@ -109,9 +109,15 @@ world behaves; they never tell an agent what to do.
 | 6 Switch | clutter, and the edible kind swaps every 2500 ticks | learning during life |
 | 7 Grey | greyscale eyes, grey ground; light food vs dark food | lighter or darker than the ground: one pixel and a threshold |
 | 8 Grey shades | light grey vs dark grey, both close to the ground's grey | a finer threshold, despite noise |
-| 9 Grey patterns | same grey; poison has a dark core | several pixels, up close |
+| 9 Big spots | big items; the darker kind also has a big dark spot | brightness still works; the spot is seen from far |
+| 10 Spots | the spotted kind is only a little darker | brightness barely works |
+| 11 Same rim, big spot | same grey around the spot: darker only on average | the average grey of an item (one pixel covers it) |
+| 12 Brighter rim | the spotted kind's rim brightens: barely darker on average | the average barely works |
+| 13 Same average | same average grey: only the pattern tells | several pixels: bright sides, dark middle |
+| 14 Same average, smaller | smaller items: the spot is seen from closer | the same, from closer |
+| 15 Same average, small | small items: the spot is seen up close only | the same, up close |
 
-Levels 7–9 start the path towards camera images
+Levels 7–15 start the path towards camera images
 ([docs/vision-roadmap.md](docs/vision-roadmap.md)). The eyes see in
 greyscale: every pixel shows its brightness on all three channels, so
 existing sensors keep working whichever channel they read. Far items fade
@@ -134,7 +140,7 @@ All in `Config` (`evobrain config` prints an editable file):
 | Neuron/synapse/spike costs | Small, efficient brains unless intelligence pays |
 | Food regrowth | Competition, carrying capacity |
 
-Presets: `level1` … `level9`, `forage` (= level 1) and `learn` (level 1
+Presets: `level1` … `level15`, `forage` (= level 1) and `learn` (level 1
 colours swapping every 2500 ticks).
 
 ## What happens (first runs, retina)
@@ -154,7 +160,7 @@ colours swapping every 2500 ticks).
 - **Grey levels** (greyscale eyes, 600k ticks per step): level 7 from
   scratch found a lineage in 2 of 3 seeds (selectivity ×3.1–×5.8); a
   level-1 lineage moved to level 7 kept going (×4.3–×7.6), then level 8
-  (×3.0–×5.2). Level 9 (same grey, poison with a dark core) stays at
+  (×3.0–×5.2). The dark-core level (then level 9, since replaced by 13–15) stays at
   ×1.3–×2.0, like the colour patterns of level 4: telling shapes apart is
   the next problem (see the roadmap).
 
@@ -172,10 +178,10 @@ colours swapping every 2500 ticks).
   normalisation on (30% of founders have it); both lost self-adjusting
   thresholds; childhood stays short (5–80 ticks). The Hebbian mix stays at
   0.05–0.14 in seed 2's lineage but near 0 in seed 1's, so selection does
-  not clearly favour it yet. Level 9 (shape) does not move: ×1.2–×2.1 with
-  12 pixels, ×1.3–×2.2 with 48, and most level-9 brains wire sensors
+  not clearly favour it yet. The dark-core level (then 9) does not move: ×1.2–×2.1 with
+  12 pixels, ×1.3–×2.2 with 48, and most of those brains wire sensors
   straight to the wheels, without a hidden feature layer. Brightness to
-  shape is one step too big; it needs a ladder of smaller steps.
+  shape is one step too big; hence levels 9–15, a ladder of smaller steps.
 
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
