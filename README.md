@@ -77,6 +77,8 @@ world behaves; they never tell an agent what to do.
 
 Next steps towards real images: a 2D retina (a small image), then a ground
 made of real photographs where what is edible is a region of the picture.
+The full plan, up to segmenting objects on a phone or webcam image, is in
+[docs/vision-roadmap.md](docs/vision-roadmap.md).
 
 ### The levers (environment only)
 All in `Config` (`evobrain config` prints an editable file):
