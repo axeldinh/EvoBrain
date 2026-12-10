@@ -22,7 +22,7 @@
 //! after a meal of the other kind), so within a gap a weight only moves one
 //! way and clamping once at the end equals clamping every tick.
 
-use crate::genome::{Genome, Role, N_MOTORS};
+use crate::genome::{sheet_neuron, Genome, Role, N_MOTORS};
 use crate::rng::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -184,8 +184,9 @@ pub struct Brain {
 }
 
 impl Brain {
-    /// Grow a brain from a genome (development).
-    pub fn develop(g: &Genome, rng: &mut Rng) -> Brain {
+    /// Grow a brain from a genome (development). `px` = retina width, which
+    /// sensor sheets need to find their pixels.
+    pub fn develop(g: &Genome, px: usize, rng: &mut Rng) -> Brain {
         let mut ntype = Vec::new();
         let mut pos = Vec::new();
         let mut sensor_neurons = Vec::new();
@@ -193,17 +194,32 @@ impl Brain {
         let mut by_type: Vec<Vec<u16>> = vec![Vec::new(); g.types.len()];
 
         for (ti, t) in g.types.iter().enumerate() {
-            for _ in 0..t.count {
+            let n = t.count as usize;
+            for k in 0..n {
                 let id = ntype.len() as u16;
                 ntype.push(ti as u16);
-                let x = (t.x + rng.normal() * t.spread).clamp(0.0, 1.0);
-                let y = (t.y + rng.normal() * t.spread).clamp(0.0, 1.0);
-                pos.push((x, y));
+                let place = match t.role {
+                    Role::Sheet(_) => {
+                        let (input, place) = sheet_neuron(t, k, px);
+                        sensor_neurons.push((id, input as u16));
+                        place
+                    }
+                    // Tiled: evenly along y (eye order), over ±2 spreads.
+                    Role::Hidden if t.tiled => {
+                        let f = (k as f32 + 0.5) / n as f32 - 0.5;
+                        (t.x, (t.y + 4.0 * t.spread * f).clamp(0.0, 1.0))
+                    }
+                    _ => (
+                        (t.x + rng.normal() * t.spread).clamp(0.0, 1.0),
+                        (t.y + rng.normal() * t.spread).clamp(0.0, 1.0),
+                    ),
+                };
+                pos.push(place);
                 by_type[ti].push(id);
                 match t.role {
                     Role::Sensor(s) => sensor_neurons.push((id, s)),
                     Role::Motor(m) => motor_neurons[m as usize].push(id),
-                    Role::Hidden => {}
+                    Role::Hidden | Role::Sheet(_) => {}
                 }
             }
         }
@@ -251,7 +267,7 @@ impl Brain {
             gain: (0..n).map(|i| tp(i).gain).collect(),
             plast: (0..n).map(|i| tp(i).plasticity).collect(),
             is_sensor: (0..n)
-                .map(|i| matches!(tp(i).role, Role::Sensor(_)))
+                .map(|i| tp(i).is_sensor())
                 .collect(),
             ntype,
             pos,
@@ -625,6 +641,10 @@ pub fn benchmark_genome(rng: &mut Rng, hidden: u16) -> Genome {
         gain: 0.2,
         noise: if matches!(role, Role::Sensor(_)) { 0.3 } else { 0.06 },
         plasticity: 1.0,
+        eye_from: 0.0,
+        eye_to: 0.0,
+        rows: 1,
+        tiled: false,
     };
     let exc = (hidden as f32 * 0.8) as u16;
     g.types.push(ty(0, Role::Sensor(N_BODY as u16), 256, 0.1, 0.08, true));
@@ -651,7 +671,7 @@ mod tests {
     fn develops_and_runs() {
         let mut rng = Rng::new(11);
         let g = Genome::random(&mut rng, 24);
-        let mut b = Brain::develop(&g, &mut rng);
+        let mut b = Brain::develop(&g, 24, &mut rng);
         assert_eq!(b.len(), g.total_neurons());
         let sensors = [0.5f32; 75];
         for _ in 0..1000 {
@@ -692,7 +712,7 @@ mod tests {
             weight: 1.5,
             radius: 10.0,
         });
-        let mut b = Brain::develop(&g, &mut rng);
+        let mut b = Brain::develop(&g, 24, &mut rng);
         let mut on = [0.0f32; 75];
         on[input] = 1.0;
         let mut m = [0.0; N_MOTORS];
@@ -709,7 +729,7 @@ mod tests {
     fn lazy_matches_dense() {
         let mut rng = Rng::new(3);
         let g = benchmark_genome(&mut rng, 400);
-        let mut a = Brain::develop(&g, &mut rng);
+        let mut a = Brain::develop(&g, 24, &mut rng);
         let mut b = a.clone();
         let (mut ra, mut rb) = (Rng::new(9), Rng::new(9));
         let sensors = vec![0.6f32; 40];

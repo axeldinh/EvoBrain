@@ -529,6 +529,21 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 ],
             ),
             chart(
+                "Genome length",
+                "Genes (neuron types + wiring rules) vs neurons they grow",
+                Number,
+                vec![
+                    s("genes", VIOLET, |w| Some(w.mean_genes)),
+                    dashed("neurons", PINK, |w| Some(w.mean_neurons)),
+                ],
+            ),
+            chart(
+                "Tiled layers",
+                "Share of hidden types laid out in eye order",
+                Percent,
+                vec![s("tiled", BLUE, |w| Some(w.tiled_share))],
+            ),
+            chart(
                 "Hidden neuron types",
                 "Kinds of neurons that are neither eyes nor wheels",
                 Number,
@@ -570,6 +585,21 @@ fn charts(tab: Tab) -> Vec<Chart> {
                     s("sensors", PINK, |w| Some(w.mean_sensor_neurons)),
                     s("pixels", BLUE, |w| Some(w.mean_retina_pixels)),
                 ],
+            ),
+            chart(
+                "Sensor sheets",
+                "Sheets per agent (one gene, a whole row of sensors) and columns per sheet",
+                Number,
+                vec![
+                    s("sheets", GREEN, |w| Some(w.mean_sheets)),
+                    dashed("columns", BLUE, |w| Some(w.mean_sheet_columns)),
+                ],
+            ),
+            chart(
+                "Sensors in sheets",
+                "Share of sensor neurons that belong to a sheet",
+                Percent,
+                vec![s("in sheets", GREEN, |w| Some(w.sheet_sensor_share))],
             ),
             chart(
                 "Colours the eyes read",
@@ -1938,6 +1968,7 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
                 Some((_, c)) => CH_COLOURS[c],
                 None => VIOLET,
             },
+            Role::Sheet(c) => CH_COLOURS[(c as usize).min(2)],
             Role::Motor(_) => AMBER,
             Role::Hidden => rgb(0xcbd5e1),
         };
@@ -1949,7 +1980,7 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
         } else {
             draw_circle(q.x, q.y, nr, mix(base, CARD, 0.35));
         }
-        if matches!(role, Role::Motor(_) | Role::Sensor(_)) {
+        if matches!(role, Role::Motor(_) | Role::Sensor(_) | Role::Sheet(_)) {
             draw_circle_lines(q.x, q.y, nr * 1.7, 1.5, base);
         }
     }

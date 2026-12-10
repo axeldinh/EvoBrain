@@ -2,7 +2,7 @@
 //! back into the simulation.
 
 use crate::config::Config;
-use crate::genome::{input_pixel, N_BODY};
+use crate::genome::{input_pixel, Role, N_BODY};
 use crate::world::{Agent, Food};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -199,6 +199,23 @@ pub struct Window {
     /// Greyscale eyes (levels 7+): every channel shows brightness.
     #[serde(default)]
     pub greyscale: bool,
+
+    // --- Genome ---
+    /// Genome length: neuron types + wiring rules, per agent.
+    #[serde(default)]
+    pub mean_genes: f32,
+    /// Sensor sheets per agent (one gene for a whole row of sensors).
+    #[serde(default)]
+    pub mean_sheets: f32,
+    /// Share of sensor neurons that belong to a sheet.
+    #[serde(default)]
+    pub sheet_sensor_share: f32,
+    /// Mean columns of a sheet.
+    #[serde(default)]
+    pub mean_sheet_columns: f32,
+    /// Share of hidden types that are tiled (laid out in eye order).
+    #[serde(default)]
+    pub tiled_share: f32,
 }
 
 fn share(num: u64, den: u64) -> Option<f32> {
@@ -210,11 +227,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4}",
             self.tick,
             self.population,
             self.good_colour,
@@ -266,6 +283,11 @@ impl Window {
             self.synapse_update_share,
             self.retina_contrast,
             self.greyscale as u8,
+            self.mean_genes,
+            self.mean_sheets,
+            self.sheet_sensor_share,
+            self.mean_sheet_columns,
+            self.tiled_share,
         )
     }
 }
@@ -358,6 +380,24 @@ impl Stats {
             if a.brain.ticks > 0 {
                 upd_per_tick += a.brain.synapse_updates as f32 / a.brain.ticks as f32;
                 syn_total += a.brain.synapse_count() as f32;
+            }
+        }
+
+        // Genome: length, sheets, tiled layers.
+        let (mut sheet_neurons, mut sheets, mut hidden_t, mut tiled) = (0usize, 0usize, 0usize, 0usize);
+        for a in agents {
+            for t in &a.genome.types {
+                match t.role {
+                    Role::Sheet(_) => {
+                        sheets += 1;
+                        sheet_neurons += t.count as usize;
+                    }
+                    Role::Hidden => {
+                        hidden_t += 1;
+                        tiled += t.tiled as usize;
+                    }
+                    _ => {}
+                }
             }
         }
 
@@ -481,6 +521,15 @@ impl Stats {
                 0.0
             },
             greyscale: cfg.greyscale,
+            mean_genes: mean(&|a| a.genome.genes() as f32),
+            mean_sheets: sheets as f32 / n,
+            sheet_sensor_share: share(sheet_neurons as u64, sensors as u64).unwrap_or(0.0),
+            mean_sheet_columns: if sheets > 0 {
+                sheet_neurons as f32 / sheets as f32
+            } else {
+                0.0
+            },
+            tiled_share: share(tiled as u64, hidden_t as u64).unwrap_or(0.0),
             synapse_updates_per_tick: upd_per_tick / n,
             synapse_update_share: if syn_total > 0.0 {
                 upd_per_tick / syn_total

@@ -273,7 +273,7 @@ impl World {
         generation: u32,
         founder: Option<u64>,
     ) {
-        let brain = Brain::develop(&genome, &mut rng);
+        let brain = Brain::develop(&genome, self.cfg.retina_pixels, &mut rng);
         let heading = rng.range(0.0, TAU);
         let id = self.next_id;
         self.next_id += 1;
@@ -705,7 +705,7 @@ mod tests {
     fn test_agent(cfg: &Config) -> Agent {
         let mut rng = Rng::new(1);
         let g = Genome::random(&mut rng, cfg.retina_pixels);
-        let brain = Brain::develop(&g, &mut rng);
+        let brain = Brain::develop(&g, cfg.retina_pixels, &mut rng);
         Agent {
             id: 1,
             founder: 1,
