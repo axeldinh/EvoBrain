@@ -166,6 +166,17 @@ colours swapping every 2500 ticks).
   brains read only about 8 of the 48 pixels: at this level one bright pixel
   is enough, and every extra sensor costs energy.
 
+- **Learning without reward, homeostasis, childhood** (600k ticks per
+  step): level 7 gets better: ×6.2–×8.2 for seed 1 (which found no lineage
+  before) and ×5.2–×8.7 for seed 2. Both lineages kept weight
+  normalisation on (30% of founders have it); both lost self-adjusting
+  thresholds; childhood stays short (5–80 ticks). The Hebbian mix stays at
+  0.05–0.14 in seed 2's lineage but near 0 in seed 1's, so selection does
+  not clearly favour it yet. Level 9 (shape) does not move: ×1.2–×2.1 with
+  12 pixels, ×1.3–×2.2 with 48, and most level-9 brains wire sensors
+  straight to the wheels, without a hidden feature layer. Brightness to
+  shape is one step too big; it needs a ladder of smaller steps.
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
