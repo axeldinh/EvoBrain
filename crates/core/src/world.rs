@@ -24,6 +24,9 @@ pub struct Food {
 pub struct Agent {
     pub id: u64,
     pub parent: u64,
+    /// Id of the randomly seeded ancestor this agent descends from.
+    #[serde(default)]
+    pub founder: u64,
     pub generation: u32,
     pub born_tick: u64,
     pub x: f32,
@@ -185,10 +188,11 @@ impl World {
         let x = self.rng.range(0.0, self.cfg.width);
         let y = self.rng.range(0.0, self.cfg.height);
         let energy = self.cfg.start_energy;
-        self.add_agent(genome, arng, x, y, energy, 0, 0);
+        self.add_agent(genome, arng, x, y, energy, 0, 0, None);
         self.stats.reseeds += 1;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn add_agent(
         &mut self,
         genome: Genome,
@@ -198,6 +202,7 @@ impl World {
         energy: f32,
         parent: u64,
         generation: u32,
+        founder: Option<u64>,
     ) {
         let brain = Brain::develop(&genome, &mut rng);
         let heading = rng.range(0.0, TAU);
@@ -206,6 +211,7 @@ impl World {
         self.agents.push(Agent {
             id,
             parent,
+            founder: founder.unwrap_or(id),
             generation,
             born_tick: self.tick,
             x,
@@ -324,8 +330,15 @@ impl World {
             if let Some(i) = hit {
                 eaten[i as usize] = true;
                 let kind = self.food[i as usize].kind;
+                let good = kind == self.good_kind;
+                self.stats.record_meal(
+                    good,
+                    a.ate_good + a.ate_bad,
+                    self.tick - self.stats.last_flip_tick,
+                    cfg.flip_period,
+                );
                 a.taste[kind as usize] = 1.0;
-                if kind == self.good_kind {
+                if good {
                     a.energy = (a.energy + cfg.food_energy).min(cfg.max_energy);
                     a.pending_reward += 1.0; // hand-wired dopamine: "that was good"
                     a.ate_good += 1;
@@ -366,6 +379,12 @@ impl World {
             if dead {
                 stats.window.deaths += 1;
                 stats.window.lifespan_sum += a.age as u64;
+                if a.children > 0 {
+                    stats.window.deaths_with_children += 1;
+                }
+                stats.window.children_sum += a.children as u64;
+                stats.grown_dead += a.brain.synapses_grown as u64;
+                stats.pruned_dead += a.brain.synapses_pruned as u64;
                 if a.age >= cfg.max_age {
                     stats.window.old_age_deaths += 1;
                 }
@@ -391,12 +410,21 @@ impl World {
                 let ang = crng.range(0.0, TAU);
                 let x = (a.x + ang.cos() * 8.0).rem_euclid(cfg.width);
                 let y = (a.y + ang.sin() * 8.0).rem_euclid(cfg.height);
-                births.push((genome, crng, x, y, child_energy, a.id, a.generation + 1));
+                births.push((
+                    genome,
+                    crng,
+                    x,
+                    y,
+                    child_energy,
+                    a.id,
+                    a.generation + 1,
+                    a.founder,
+                ));
                 pop += 1;
             }
         }
-        for (g, r, x, y, e, p, gen) in births {
-            self.add_agent(g, r, x, y, e, p, gen);
+        for (g, r, x, y, e, p, gen, founder) in births {
+            self.add_agent(g, r, x, y, e, p, gen, Some(founder));
             self.stats.window.births += 1;
         }
 
@@ -408,8 +436,13 @@ impl World {
 
     /// Summary of the current population plus counters since the last call.
     pub fn snapshot(&mut self) -> Window {
-        self.stats
-            .take_window(self.tick, self.good_kind, &self.agents, &self.food)
+        self.stats.take_window(
+            self.tick,
+            self.good_kind,
+            &self.agents,
+            &self.food,
+            &self.cfg,
+        )
     }
 
     pub fn to_json(&self) -> String {
@@ -511,6 +544,7 @@ mod tests {
         let brain = Brain::develop(&g, &mut rng);
         let agent = Agent {
             id: 1,
+            founder: 1,
             parent: 0,
             generation: 0,
             born_tick: 0,
@@ -542,6 +576,33 @@ mod tests {
         let s = sense(&agent, &food, &grid, &cfg);
         assert!(s[3] > 0.0, "left eye colour B should see it: {s:?}");
         assert_eq!(s[0] + s[1] + s[2] + s[4] + s[5], 0.0);
+    }
+
+    #[test]
+    fn stats_stay_in_range() {
+        let mut w = World::new(Config::preset_learn(), 9);
+        for _ in 0..6000 {
+            w.step();
+        }
+        let s = w.snapshot();
+        let unit = |v: f32| (0.0..=1.0).contains(&v);
+        assert!(s.lineages >= 1 && s.lineages <= s.population);
+        assert!(unit(s.top_lineage_share) && unit(s.brain_energy_share));
+        assert!(unit(s.inhibitory_share) && unit(s.mean_firing_rate));
+        for v in [
+            s.accuracy_novice,
+            s.accuracy_experienced,
+            s.accuracy_post_flip,
+            s.reproduced_share,
+            s.old_age_share,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            assert!(unit(v), "{v}");
+        }
+        assert!(s.accuracy_post_flip.is_some(), "flips are on");
+        assert!(s.synapses_grown_rate >= 0.0 && s.children_per_death.unwrap_or(0.0) >= 0.0);
     }
 }
 

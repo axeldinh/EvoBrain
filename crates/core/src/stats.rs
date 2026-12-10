@@ -1,8 +1,18 @@
 //! Measurements of what evolution is doing. Read-only: nothing here feeds
 //! back into the simulation.
 
+use crate::config::Config;
 use crate::world::{Agent, Food};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+/// An agent counts as a novice for its first meals; later meals count as
+/// experienced. Better experienced meals = learning within a lifetime.
+pub const NOVICE_MEALS: u32 = 5;
+
+/// Meals in the first fifth of each colour period count as "just after a
+/// flip": the time a learner needs to switch.
+pub const POST_FLIP_FRACTION: u64 = 5;
 
 /// Event counters, accumulated between two snapshots.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -13,6 +23,24 @@ pub struct Counters {
     pub deaths: u64,
     pub old_age_deaths: u64,
     pub lifespan_sum: u64,
+    /// Deaths of agents that had at least one child.
+    #[serde(default)]
+    pub deaths_with_children: u64,
+    /// Children of the agents that died.
+    #[serde(default)]
+    pub children_sum: u64,
+    #[serde(default)]
+    pub novice_good: u64,
+    #[serde(default)]
+    pub novice_bad: u64,
+    #[serde(default)]
+    pub experienced_good: u64,
+    #[serde(default)]
+    pub experienced_bad: u64,
+    #[serde(default)]
+    pub post_flip_good: u64,
+    #[serde(default)]
+    pub post_flip_bad: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -22,9 +50,22 @@ pub struct Stats {
     pub flips: u64,
     pub last_flip_tick: u64,
     reseeds_at_last_window: u64,
+    /// Synapses grown / pruned during the life of agents that have died.
+    #[serde(default)]
+    pub grown_dead: u64,
+    #[serde(default)]
+    pub pruned_dead: u64,
+    #[serde(default)]
+    grown_at_last_window: u64,
+    #[serde(default)]
+    pruned_at_last_window: u64,
+    #[serde(default)]
+    last_window_tick: u64,
 }
 
-/// One row of the run log.
+/// One row of the run log. Fields added after the first version carry
+/// `serde(default)` so older save files still load. `None` = no data in
+/// that window (e.g. nobody died).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Window {
     pub tick: u64,
@@ -53,14 +94,72 @@ pub struct Window {
     pub mean_growth_rate: f32,
     pub mean_mutation_rate: f32,
     pub mean_energy: f32,
+
+    // --- Learning ---
+    /// Accuracy of an agent's first `NOVICE_MEALS` meals.
+    #[serde(default)]
+    pub accuracy_novice: Option<f32>,
+    /// Accuracy of the meals after that.
+    #[serde(default)]
+    pub accuracy_experienced: Option<f32>,
+    /// Accuracy in the first fifth of each colour period (flips only).
+    #[serde(default)]
+    pub accuracy_post_flip: Option<f32>,
+    /// Synapses grown / pruned per agent per 1000 ticks.
+    #[serde(default)]
+    pub synapses_grown_rate: f32,
+    #[serde(default)]
+    pub synapses_pruned_rate: f32,
+
+    // --- Reproduction ---
+    /// Share of the agents that died in this window that had at least one
+    /// child: how many managed to pass on their genes.
+    #[serde(default)]
+    pub reproduced_share: Option<f32>,
+    /// Mean number of children of the agents that died.
+    #[serde(default)]
+    pub children_per_death: Option<f32>,
+    /// Share of deaths from old age (the rest starved).
+    #[serde(default)]
+    pub old_age_share: Option<f32>,
+    #[serde(default)]
+    pub mean_repro_energy: f32,
+    #[serde(default)]
+    pub mean_child_share: f32,
+    /// Number of random founders that still have living descendants.
+    #[serde(default)]
+    pub lineages: usize,
+    /// Share of the population that descends from the biggest founder.
+    #[serde(default)]
+    pub top_lineage_share: f32,
+
+    // --- Brain ---
+    /// Share of the energy spent this tick that went to the brain
+    /// (neurons, synapses, spikes) rather than living and moving.
+    #[serde(default)]
+    pub brain_energy_share: f32,
+    /// Mean firing rate, spikes per neuron per tick.
+    #[serde(default)]
+    pub mean_firing_rate: f32,
+    /// Share of neurons that are inhibitory.
+    #[serde(default)]
+    pub inhibitory_share: f32,
+}
+
+fn share(num: u64, den: u64) -> Option<f32> {
+    (den > 0).then(|| num as f32 / den as f32)
+}
+
+fn csv_opt(v: Option<f32>) -> String {
+    v.map(|x| format!("{x:.4}")).unwrap_or_default()
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4}",
             self.tick,
             self.population,
             self.good_colour,
@@ -83,22 +182,107 @@ impl Window {
             self.mean_growth_rate,
             self.mean_mutation_rate,
             self.mean_energy,
+            csv_opt(self.reproduced_share),
+            csv_opt(self.accuracy_novice),
+            csv_opt(self.accuracy_experienced),
+            csv_opt(self.accuracy_post_flip),
+            self.synapses_grown_rate,
+            self.synapses_pruned_rate,
+            csv_opt(self.children_per_death),
+            csv_opt(self.old_age_share),
+            self.mean_repro_energy,
+            self.mean_child_share,
+            self.lineages,
+            self.top_lineage_share,
+            self.brain_energy_share,
+            self.mean_firing_rate,
+            self.inhibitory_share,
         )
     }
 }
 
 impl Stats {
+    /// Called for every meal. `meals_before` = meals this agent had eaten
+    /// before this one.
+    pub fn record_meal(
+        &mut self,
+        good: bool,
+        meals_before: u32,
+        since_flip: u64,
+        flip_period: u64,
+    ) {
+        let c = &mut self.window;
+        let (g, b) = if meals_before < NOVICE_MEALS {
+            (&mut c.novice_good, &mut c.novice_bad)
+        } else {
+            (&mut c.experienced_good, &mut c.experienced_bad)
+        };
+        *if good { g } else { b } += 1;
+        if flip_period > 0 && since_flip < flip_period / POST_FLIP_FRACTION {
+            *if good {
+                &mut c.post_flip_good
+            } else {
+                &mut c.post_flip_bad
+            } += 1;
+        }
+    }
+
     pub fn take_window(
         &mut self,
         tick: u64,
         good_colour: u8,
         agents: &[Agent],
         food: &[Food],
+        cfg: &Config,
     ) -> Window {
         let c = std::mem::take(&mut self.window);
         let n = agents.len().max(1) as f32;
         let mean = |f: &dyn Fn(&Agent) -> f32| agents.iter().map(f).sum::<f32>() / n;
         let meals = c.ate_good + c.ate_bad;
+
+        // Synapse turnover since the last window, per agent per 1000 ticks.
+        let grown = self.grown_dead
+            + agents
+                .iter()
+                .map(|a| a.brain.synapses_grown as u64)
+                .sum::<u64>();
+        let pruned = self.pruned_dead
+            + agents
+                .iter()
+                .map(|a| a.brain.synapses_pruned as u64)
+                .sum::<u64>();
+        let span = tick.saturating_sub(self.last_window_tick).max(1) as f32;
+        let per = 1000.0 / (span * n);
+        let grown_rate = grown.saturating_sub(self.grown_at_last_window) as f32 * per;
+        let pruned_rate = pruned.saturating_sub(self.pruned_at_last_window) as f32 * per;
+        self.grown_at_last_window = grown;
+        self.pruned_at_last_window = pruned;
+        self.last_window_tick = tick;
+
+        // Lineages.
+        let mut by_founder: HashMap<u64, usize> = HashMap::new();
+        for a in agents {
+            *by_founder.entry(a.founder).or_default() += 1;
+        }
+        let top = by_founder.values().copied().max().unwrap_or(0);
+
+        // Energy budget, as spent on the last tick.
+        let (mut brain_cost, mut total_cost) = (0.0f32, 0.0f32);
+        let (mut inhib, mut neurons) = (0usize, 0usize);
+        for a in agents {
+            let b = cfg.neuron_cost * a.brain.len() as f32
+                + cfg.synapse_cost * a.brain.synapse_count() as f32
+                + cfg.spike_cost * a.brain.spikes_last_tick as f32;
+            brain_cost += b;
+            total_cost += b + cfg.base_cost + cfg.move_cost * a.speed;
+            for &t in &a.brain.ntype {
+                if !a.genome.types[t as usize].excitatory {
+                    inhib += 1;
+                }
+            }
+            neurons += a.brain.len();
+        }
+
         let w = Window {
             tick,
             population: agents.len(),
@@ -106,11 +290,7 @@ impl Stats {
             ticks_since_flip: tick - self.last_flip_tick,
             ate_good: c.ate_good,
             ate_bad: c.ate_bad,
-            accuracy: if meals > 0 {
-                c.ate_good as f32 / meals as f32
-            } else {
-                0.5
-            },
+            accuracy: share(c.ate_good, meals).unwrap_or(0.5),
             edible_share: if food.is_empty() {
                 0.5
             } else {
@@ -119,11 +299,7 @@ impl Stats {
             births: c.births,
             deaths: c.deaths,
             reseeds: self.reseeds - self.reseeds_at_last_window,
-            mean_lifespan: if c.deaths > 0 {
-                c.lifespan_sum as f32 / c.deaths as f32
-            } else {
-                0.0
-            },
+            mean_lifespan: share(c.lifespan_sum, c.deaths).unwrap_or(0.0),
             mean_generation: mean(&|a| a.generation as f32),
             max_generation: agents.iter().map(|a| a.generation).max().unwrap_or(0),
             mean_neurons: mean(&|a| a.brain.len() as f32),
@@ -134,6 +310,35 @@ impl Stats {
             mean_growth_rate: mean(&|a| a.genome.growth_rate),
             mean_mutation_rate: mean(&|a| a.genome.mutation_rate),
             mean_energy: mean(&|a| a.energy),
+            accuracy_novice: share(c.novice_good, c.novice_good + c.novice_bad),
+            accuracy_experienced: share(c.experienced_good, c.experienced_good + c.experienced_bad),
+            accuracy_post_flip: share(c.post_flip_good, c.post_flip_good + c.post_flip_bad),
+            synapses_grown_rate: grown_rate,
+            synapses_pruned_rate: pruned_rate,
+            reproduced_share: share(c.deaths_with_children, c.deaths),
+            children_per_death: share(c.children_sum, c.deaths),
+            old_age_share: share(c.old_age_deaths, c.deaths),
+            mean_repro_energy: mean(&|a| a.genome.repro_energy),
+            mean_child_share: mean(&|a| a.genome.child_share),
+            lineages: by_founder.len(),
+            top_lineage_share: top as f32 / n,
+            brain_energy_share: if total_cost > 0.0 {
+                brain_cost / total_cost
+            } else {
+                0.0
+            },
+            mean_firing_rate: mean(&|a| {
+                if a.brain.is_empty() {
+                    0.0
+                } else {
+                    a.brain.rate.iter().sum::<f32>() / a.brain.len() as f32
+                }
+            }),
+            inhibitory_share: if neurons > 0 {
+                inhib as f32 / neurons as f32
+            } else {
+                0.0
+            },
         };
         self.reseeds_at_last_window = self.reseeds;
         w
