@@ -75,8 +75,8 @@ world behaves; they never tell an agent what to do.
 | 5 Clutter | patterns plus 120 rocks that look a bit like food | telling an object from the rest |
 | 6 Switch | clutter, and the edible kind swaps every 2500 ticks | learning during life |
 
-Next steps towards real images: a 2D retina (a small image), then a ground
-made of real photographs where what is edible is a region of the picture.
+Next steps towards real images: greyscale levels, eye genes that work for
+1D and 2D, learning without dopamine, and an optional 2D eye (more rows).
 The full plan, up to segmenting objects on a phone or webcam image, is in
 [docs/vision-roadmap.md](docs/vision-roadmap.md).
 
