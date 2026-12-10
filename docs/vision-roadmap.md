@@ -294,6 +294,13 @@ brain of about 2,300 neurons (`evobrain bench`), against the old code:
 time is the per-neuron loop (mostly noise). Speeding that up is the next
 lever if big brains are too slow.
 
+**M1 result (Dec 2026).** Greyscale eyes and levels 7–9 (README). Level
+7 from scratch: a lineage in 2 of 3 seeds, selectivity ×3.1–×5.8 in 600k
+ticks (done). A level-1 lineage moved through levels 7 and 8: ×4.3–×7.6
+and ×3.0–×5.2. Level 9 (same grey, dark core) stays at ×1.3–×2.0, as the
+colour patterns did: shape needs the next milestones (sheets, learning
+without dopamine).
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

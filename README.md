@@ -79,8 +79,19 @@ world behaves; they never tell an agent what to do.
 | 4 Patterns | same colour; poison has a dark core | several pixels: bright edges, dark centre, up close |
 | 5 Clutter | patterns plus 120 rocks that look a bit like food | telling an object from the rest |
 | 6 Switch | clutter, and the edible kind swaps every 2500 ticks | learning during life |
+| 7 Grey | greyscale eyes, grey ground; light food vs dark food | lighter or darker than the ground: one pixel and a threshold |
+| 8 Grey shades | light grey vs dark grey, both close to the ground's grey | a finer threshold, despite noise |
+| 9 Grey patterns | same grey; poison has a dark core | several pixels, up close |
 
-Next steps towards real images: greyscale levels, eye genes that work for
+Levels 7–9 start the path towards camera images
+([docs/vision-roadmap.md](docs/vision-roadmap.md)). The eyes see in
+greyscale: every pixel shows its brightness on all three channels, so
+existing sensors keep working whichever channel they read. Far items fade
+into the ground's grey (haze) instead of going dark, so "lighter than the
+ground" means the same thing near and far. A lineage can be moved there
+from any level.
+
+Next steps towards real images: eye genes that work for
 1D and 2D, learning without dopamine, and an optional 2D eye (more rows).
 The full plan, up to segmenting objects on a phone or webcam image, is in
 [docs/vision-roadmap.md](docs/vision-roadmap.md).
@@ -95,7 +106,7 @@ All in `Config` (`evobrain config` prints an editable file):
 | Neuron/synapse/spike costs | Small, efficient brains unless intelligence pays |
 | Food regrowth | Competition, carrying capacity |
 
-Presets: `level1` … `level6`, `forage` (= level 1) and `learn` (level 1
+Presets: `level1` … `level9`, `forage` (= level 1) and `learn` (level 1
 colours swapping every 2500 ticks).
 
 ## What happens (first runs, retina)
@@ -112,6 +123,13 @@ colours swapping every 2500 ticks).
   900k ticks. Letting sensors evolve to be inhibitory (direct "red minus
   green") helped a little. These are the levels to leave running for long.
 
+- **Grey levels** (greyscale eyes, 600k ticks per step): level 7 from
+  scratch found a lineage in 2 of 3 seeds (selectivity ×3.1–×5.8); a
+  level-1 lineage moved to level 7 kept going (×4.3–×7.6), then level 8
+  (×3.0–×5.2). Level 9 (same grey, poison with a dark core) stays at
+  ×1.3–×2.0, like the colour patterns of level 4: telling shapes apart is
+  the next problem (see the roadmap).
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
@@ -123,7 +141,7 @@ the simulation.
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, learning/growth/mutation-rate genes | Do brains learn within a lifetime? |
 | Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
 | Brains | neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
-| Eyes | level, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses | What do the eyes look at? |
+| Eyes | level, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
 
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
 poison lying): ×1 means no preference. It is the number to watch, because

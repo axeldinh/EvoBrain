@@ -544,6 +544,11 @@ struct Scene<'a> {
     rock_grid: &'a FoodGrid,
 }
 
+/// Brightness of a colour as the eye sees it (Rec. 601 weights).
+pub fn luminance(c: [f32; 3]) -> f32 {
+    0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2]
+}
+
 /// Rays per retina pixel (anti-aliasing: a far item lights a pixel a little).
 const SUB_RAYS: usize = 4;
 const MAX_RAYS: usize = 256;
@@ -558,7 +563,16 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
     s[1] = a.taste[0];
     s[2] = a.taste[1];
     render_retina(a.x, a.y, a.heading, scene, cfg, &mut s[N_BODY..]);
-    if cfg.retina_noise > 0.0 {
+    if cfg.greyscale {
+        // One brightness per pixel (and one noise draw), on all channels.
+        for p in s[N_BODY..].chunks_exact_mut(3) {
+            let mut v = luminance([p[0], p[1], p[2]]);
+            if cfg.retina_noise > 0.0 {
+                v = (v + cfg.retina_noise * a.rng.normal()).clamp(0.0, 1.0);
+            }
+            p.fill(v);
+        }
+    } else if cfg.retina_noise > 0.0 {
         for v in s[N_BODY..].iter_mut() {
             *v = (*v + cfg.retina_noise * a.rng.normal()).clamp(0.0, 1.0);
         }
@@ -579,6 +593,7 @@ fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out:
     let range = cfg.eye_range;
     let mut depth = [f32::INFINITY; MAX_RAYS];
     let mut col = [cfg.background; MAX_RAYS];
+    let bg = cfg.background;
 
     // Ray k looks at angle half - (k + 0.5) * step: k = 0 is the far left.
     let mut draw = |ox: f32, oy: f32, r: f32, colour: [f32; 3], banded: bool| {
@@ -605,15 +620,19 @@ fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out:
                 continue;
             }
             depth[k] = d;
-            let mut b = bright;
+            let mut c = colour;
             if banded {
                 // Dark core: the middle third of the disc.
                 let theta = half - (k as f32 + 0.5) * step;
                 if ((theta - rel) / w).abs() < 1.0 / 3.0 {
-                    b *= 0.25;
+                    c = c.map(|x| x * 0.25);
                 }
             }
-            col[k] = [colour[0] * b, colour[1] * b, colour[2] * b];
+            col[k] = if cfg.fade_to_background {
+                std::array::from_fn(|i| bg[i] + (c[i] - bg[i]) * bright)
+            } else {
+                c.map(|x| x * bright)
+            };
         }
     };
     let reach = range + cfg.rock_radius.max(cfg.item_radius);
@@ -752,6 +771,32 @@ mod tests {
         (0..px)
             .max_by(|&a, &b| s[N_BODY + a * 3 + ch].total_cmp(&s[N_BODY + b * 3 + ch]))
             .unwrap()
+    }
+
+    #[test]
+    fn grey_levels_see_brightness_against_the_ground() {
+        let mut cfg = Config::at_level(7);
+        cfg.retina_noise = 0.0;
+        cfg.colour_jitter = 0.0;
+        let px = cfg.retina_pixels;
+        // Every pixel shows one brightness on all three channels.
+        let s = look(&cfg, vec![item(130.0, 100.0, 0)], vec![]);
+        for p in 0..px {
+            let q = &s[N_BODY + p * 3..N_BODY + p * 3 + 3];
+            assert!(q[0] == q[1] && q[1] == q[2], "pixel {p}: {q:?}");
+        }
+        // Light food stays lighter than the ground even far away, and dark
+        // food darker: items fade into the ground's grey.
+        let mid = N_BODY + (px / 2) * 3;
+        for (dist, kind, lighter) in [(10.0, 0, true), (55.0, 0, true), (10.0, 1, false), (55.0, 1, false)] {
+            let s = look(&cfg, vec![item(100.0 + dist, 100.0, kind)], vec![]);
+            let v = s[mid].max(s[mid - 3]);
+            let v = if lighter { v } else { s[mid].min(s[mid - 3]) };
+            assert_eq!(v > 0.5, lighter, "kind {kind} at {dist}: {v}");
+        }
+        // Nothing in sight: the ground's grey.
+        let s = look(&cfg, vec![item(300.0, 300.0, 0)], vec![]);
+        assert!(s[N_BODY..].iter().all(|v| (v - 0.5).abs() < 1e-6));
     }
 
     #[test]

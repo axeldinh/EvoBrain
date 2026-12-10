@@ -556,7 +556,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
         Tab::Eyes => vec![
             chart(
                 "Environment level",
-                "1 colours · 2 hues · 3 shades · 4 patterns · 5 clutter · 6 switch",
+                "1 colours · 2 hues · 3 shades · 4 patterns · 5 clutter · 6 switch · 7 grey · 8 grey shades · 9 grey patterns",
                 Count,
                 vec![s("level", AMBER, |w| {
                     (w.level > 0).then_some(w.level as f32)
@@ -573,7 +573,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
             ),
             chart(
                 "Colours the eyes read",
-                "Share of retina sensors on each channel",
+                "Share of retina sensors on each channel (from level 7 all show grey)",
                 Percent,
                 vec![
                     s("red", CH_COLOURS[0], |w| Some(w.red_share)),
@@ -595,6 +595,12 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 "Sensors that subtract what they see (e.g. red minus green)",
                 Percent,
                 vec![s("inhibitory", RED, |w| Some(w.inhibitory_sensor_share))],
+            ),
+            chart(
+                "What there is to see",
+                "Mean difference between a pixel and the empty background",
+                Number,
+                vec![s("contrast", AMBER, |w| Some(w.retina_contrast))],
             ),
             chart(
                 "Body senses",
