@@ -230,6 +230,16 @@ colours swapping every 2500 ticks).
   sight). A true pattern level needs both kinds to show the same pixel
   values in a different order.
 
+- **Inside out: shape at last** (lineage B from level 14, 800k ticks per
+  level): level 17 ×3.1–×6.2, 18 ×3.8–×5.8, 19 ×2.8–×3.8, and **20, same
+  greys in a different order: ×2.7–×3.7**, with brains of 185–205 neurons
+  reading all 12 pixels. Probes on the frozen level-20 population: ×3.3 as
+  is, ×0.80–×1.01 when both kinds are made identical, and **×0.24 when the
+  two patterns are swapped** (they then pick the poison). No single pixel
+  tells the kinds apart, so they read the arrangement of greys. How is
+  open: comparing neighbouring pixels, or steering straight at an item
+  and checking its middle pixel (looking with the body).
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
