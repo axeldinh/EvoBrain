@@ -447,6 +447,7 @@ impl World {
                     a.ate_good + a.ate_bad,
                     self.tick - self.stats.last_flip_tick,
                     cfg.flip_period,
+                    a.speed,
                 );
                 a.taste[kind as usize] = 1.0;
                 if good {

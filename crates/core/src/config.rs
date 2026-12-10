@@ -221,6 +221,11 @@ impl Config {
         self.rock_count = d.rock_count;
         self.flip_period = d.flip_period;
         self.background = d.background;
+        self.poison_energy = d.poison_energy;
+        self.food_speed = d.food_speed;
+        self.neuron_cost = d.neuron_cost;
+        self.synapse_cost = d.synapse_cost;
+        self.spike_cost = d.spike_cost;
         self.greyscale = d.greyscale;
         self.fade_to_background = d.fade_to_background;
         if level >= FIRST_GREY_LEVEL {
@@ -258,6 +263,7 @@ impl Config {
     /// The greyscale path, towards camera images: brightness only, on a
     /// mid-grey ground. Far items fade into the ground's grey.
     fn apply_grey_level(&mut self, level: u8) {
+        let d = Config::default();
         self.greyscale = true;
         self.fade_to_background = true;
         self.background = [0.5, 0.5, 0.5];
@@ -297,6 +303,13 @@ impl Config {
                     14 => (same_average, 4.5, width, dark),
                     _ => (same_average, 3.0, width, dark),
                 };
+                // Make looking pay: still food (time to look before eating),
+                // a harsher poison, and brains at a quarter of the price.
+                self.food_speed = 0.0;
+                self.poison_energy = -60.0;
+                self.neuron_cost = d.neuron_cost * 0.25;
+                self.synapse_cost = d.synapse_cost * 0.25;
+                self.spike_cost = d.spike_cost * 0.25;
                 self.colour_a = [PLAIN; 3];
                 self.colour_b = [rim; 3];
                 self.banded_b = true;

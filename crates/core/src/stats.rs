@@ -42,6 +42,9 @@ pub struct Counters {
     pub post_flip_good: u64,
     #[serde(default)]
     pub post_flip_bad: u64,
+    /// Sum of the eater's speed at each meal.
+    #[serde(default)]
+    pub meal_speed_sum: f64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -203,6 +206,15 @@ pub struct Window {
     /// pattern in this level); eating happens at `eat_radius`.
     #[serde(default)]
     pub pattern_range: f32,
+    /// The world's levers now: energy lost to poison, cost of a neuron.
+    #[serde(default)]
+    pub poison_energy: f32,
+    #[serde(default)]
+    pub neuron_cost: f32,
+    /// Mean speed of an agent when it eats (max speed = 2): slowing down
+    /// before eating = taking time to look.
+    #[serde(default)]
+    pub meal_speed: Option<f32>,
 
     // --- Genome ---
     /// Genome length: neuron types + wiring rules, per agent.
@@ -262,11 +274,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{}",
             self.tick,
             self.population,
             self.good_colour,
@@ -333,6 +345,9 @@ impl Window {
             csv_opt(self.rf_width),
             csv_opt(self.rf_opponent_share),
             self.pattern_range,
+            self.poison_energy,
+            self.neuron_cost,
+            csv_opt(self.meal_speed),
         )
     }
 }
@@ -346,8 +361,10 @@ impl Stats {
         meals_before: u32,
         since_flip: u64,
         flip_period: u64,
+        speed: f32,
     ) {
         let c = &mut self.window;
+        c.meal_speed_sum += speed as f64;
         let (g, b) = if meals_before < NOVICE_MEALS {
             (&mut c.novice_good, &mut c.novice_bad)
         } else {
@@ -611,6 +628,12 @@ impl Stats {
             },
             greyscale: cfg.greyscale,
             pattern_range: crate::world::pattern_range(cfg),
+            poison_energy: cfg.poison_energy,
+            neuron_cost: cfg.neuron_cost,
+            meal_speed: {
+                let meals = c.ate_good + c.ate_bad;
+                (meals > 0).then(|| (c.meal_speed_sum / meals as f64) as f32)
+            },
             mean_genes: mean(&|a| a.genome.genes() as f32),
             mean_sheets: sheets as f32 / n,
             sheet_sensor_share: share(sheet_neurons as u64, sensors as u64).unwrap_or(0.0),

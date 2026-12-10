@@ -691,6 +691,18 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 })],
             ),
             chart(
+                "Speed when eating",
+                "Slowing down before eating = taking time to look (max 2)",
+                Number,
+                vec![s("speed", GREEN, |w| w.meal_speed)],
+            ),
+            chart(
+                "Poison",
+                "Energy lost per poison meal (food gives 50)",
+                Number,
+                vec![s("poison", RED, |w| Some(-w.poison_energy))],
+            ),
+            chart(
                 "What there is to see",
                 "Mean difference between a pixel and the empty background",
                 Number,
