@@ -89,7 +89,7 @@ fn run(args: &[String]) {
     let save = arg(args, "--save");
 
     println!(
-        "{:>3} {:>9} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6} {:>7} {:>6} {:>5} {:>5} {:>6} {:>6} {:>6} {:>8} {:>8}",
+        "{:>3} {:>9} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6} {:>7} {:>6} {:>5} {:>5} {:>5} {:>6} {:>6} {:>6} {:>6} {:>8} {:>8}",
         "lvl",
         "tick",
         "pop",
@@ -105,6 +105,8 @@ fn run(args: &[String]) {
         "syn",
         "sens",
         "pix",
+        "genes",
+        "sheet%",
         "brain%",
         "reseed",
         "upd",
@@ -122,7 +124,7 @@ fn run(args: &[String]) {
             last = Instant::now();
             let opt = |v: Option<f32>| v.map(|x| format!("{x:.2}")).unwrap_or("-".into());
             println!(
-                "{:>3} {:>9} {:>5} {:>5.2} {:>5.2} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6.1} {:>7.1} {:>6.1} {:>5.1} {:>5.1} {:>6.0} {:>6} {:>6.1} {:>8.1} {:>8.0}",
+                "{:>3} {:>9} {:>5} {:>5.2} {:>5.2} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6.1} {:>7.1} {:>6.1} {:>5.1} {:>5.1} {:>5.1} {:>6.0} {:>6.0} {:>6} {:>6.1} {:>8.1} {:>8.0}",
                 w.level,
                 w.tick,
                 w.population,
@@ -138,6 +140,8 @@ fn run(args: &[String]) {
                 w.mean_synapses,
                 w.mean_sensor_neurons,
                 w.mean_retina_pixels,
+                w.mean_genes,
+                w.sheet_sensor_share * 100.0,
                 w.brain_energy_share * 100.0,
                 w.reseeds,
                 w.synapse_updates_per_tick,
@@ -181,7 +185,7 @@ fn bench(args: &[String]) {
         .unwrap_or(1.0);
     let mut rng = Rng::new(1);
     let g = benchmark_genome(&mut rng, hidden);
-    let brain = Brain::develop(&g, &mut rng);
+    let brain = Brain::develop(&g, 12, &mut rng);
     println!(
         "brain: {} neurons, {} synapses ({:.0} per neuron), {} ticks",
         brain.len(),

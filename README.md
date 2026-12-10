@@ -26,9 +26,21 @@ The genome does not list synapses. It holds rules for growing a brain:
   selection removes them. Which pixels and colours a brain reads evolves.
   Retina sensors sit on the brain sheet in retina order, so short-reach
   wiring rules give local receptive fields.
+- **Sensor sheets**: one gene for a whole row of sensor neurons on one
+  colour channel, covering a stretch of the eye (placed in eye coordinates,
+  0 = left edge, 1 = right edge), one neuron per column, each reading the
+  pixel under it. Its count gene is its resolution, so a bigger or sharper
+  eye costs neurons and energy, not genes, and the same gene works on a
+  12-pixel eye or a 48-pixel one. Sheets slide, widen, narrow, switch
+  channel, change sign, and get duplicated (an ON/OFF pair or a second
+  channel starts as a copy).
 - **Neuron types**: each with a *count gene*, excitatory or inhibitory,
   firing threshold, membrane time constant, refractory period, a place on a
   2D "brain sheet", spontaneous noise, and a plasticity multiplier.
+- **Tiled layers**: a hidden type can be *tiled*: its neurons are laid
+  out evenly along the sheet in eye order instead of scattered, so with
+  short-reach wiring each one looks at its own stretch of the eye (a
+  convolution-like layer from a couple of genes).
 - **Wiring rules** between types: connection probability, initial weight,
   and spatial reach on the sheet. This gives a sparse, structured network at
   birth; siblings get different but similar brains.
@@ -130,6 +142,14 @@ colours swapping every 2500 ticks).
   ×1.3–×2.0, like the colour patterns of level 4: telling shapes apart is
   the next problem (see the roadmap).
 
+- **Sensor sheets** (level 7, 600k ticks): founders start with a sheet
+  half the time, and sheets take over: 65–94% of sensor neurons end up in
+  sheets. With the usual 12-pixel eye, selectivity ×4.7–×7.4 (seed 2,
+  ×3.6–×5.8 before sheets). With a 48-pixel eye, ×4.5–×6.9 for one seed
+  and ×2.0 for a slower one, with 14–17 genes, as with 12 pixels. The
+  brains read only about 8 of the 48 pixels: at this level one bright pixel
+  is enough, and every extra sensor costs energy.
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
@@ -140,8 +160,8 @@ the simulation.
 | Overview | population, edible meals vs a colour-blind eater, generation, energy, births/deaths/reseeds, founder lineages | Is evolution running, and do they pick the right colour? |
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, learning/growth/mutation-rate genes | Do brains learn within a lifetime? |
 | Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
-| Brains | neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
-| Eyes | level, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
+| Brains | genome length (genes vs neurons), tiled layers, neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
+| Eyes | level, sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
 
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
 poison lying): ×1 means no preference. It is the number to watch, because

@@ -301,6 +301,15 @@ and ×3.0–×5.2. Level 9 (same grey, dark core) stays at ×1.3–×2.0, as the
 colour patterns did: shape needs the next milestones (sheets, learning
 without dopamine).
 
+**M2 result (Dec 2026).** Sensor sheets (eye coordinates, count gene =
+columns, `rows` kept for 2D) and tiled hidden types. Level 7, 600k ticks:
+sheets take over (65–94% of sensor neurons). 12-pixel eye: ×4.7–×7.4
+(M1 same seed ×3.6–×5.8). 48-pixel eye: ×4.5–×6.9 and ×2.0 (two seeds),
+genome length 14–17 genes as with 12 pixels. A 48-column sheet reads every
+pixel of a 48-pixel eye with one gene (test), but at level 7 evolution
+reads only about 8 pixels: wide, sharp vision will only spread where it
+pays (shape levels, M5).
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

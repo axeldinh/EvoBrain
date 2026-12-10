@@ -8,6 +8,13 @@
 //! Mutations can change any number, change neuron counts, duplicate a whole
 //! neuron type (gene duplication), delete one, and add or remove rules. So
 //! both the size and the architecture of the brain evolve.
+//!
+//! Eyes come in two kinds of genes: single sensors (one world value each)
+//! and **sensor sheets**: one gene for a row of sensor neurons that covers a
+//! stretch of the eye, one neuron per column. A sheet is placed in eye
+//! coordinates (0 = left edge, 1 = right edge), not in pixels, so the same
+//! gene works on a 12-pixel eye or a 48-pixel one, and its resolution is
+//! just its count gene. A bigger eye costs neurons, not genes.
 
 use crate::rng::Rng;
 use serde::{Deserialize, Serialize};
@@ -49,6 +56,10 @@ pub const N_MOTORS: usize = MOTOR_NAMES.len();
 pub enum Role {
     /// Reads one input (see [`input_name`]).
     Sensor(u16),
+    /// A sensor sheet on one colour channel: `count` neurons spread evenly
+    /// over the eye from `eye_from` to `eye_to`, each reading the pixel
+    /// under it.
+    Sheet(u8),
     Motor(u8),
     Hidden,
 }
@@ -78,6 +89,45 @@ pub struct NeuronType {
     pub noise: f32,
     /// Learning-rate multiplier for synapses *onto* this type.
     pub plasticity: f32,
+    /// Sheets only: the stretch of the eye covered, in [0,1] (left to right).
+    #[serde(default)]
+    pub eye_from: f32,
+    #[serde(default)]
+    pub eye_to: f32,
+    /// Sheets only: rows of the sheet (1 for a 1D eye; for 2D eyes later).
+    #[serde(default = "one")]
+    pub rows: u16,
+    /// Hidden types only: neurons laid out evenly along the brain sheet's y
+    /// axis (in eye order) instead of scattered, giving one neuron per
+    /// stretch of the eye: a layer with local receptive fields everywhere.
+    #[serde(default)]
+    pub tiled: bool,
+}
+
+fn one() -> u16 {
+    1
+}
+
+impl NeuronType {
+    /// Reads the world (single sensor or sheet): never receives synapses.
+    pub fn is_sensor(&self) -> bool {
+        matches!(self.role, Role::Sensor(_) | Role::Sheet(_))
+    }
+}
+
+/// The pixel and input read by neuron `k` of a sheet, and where it sits on
+/// the brain sheet (in eye order, like single sensors).
+pub fn sheet_neuron(t: &NeuronType, k: usize, px: usize) -> (usize, (f32, f32)) {
+    let c = match t.role {
+        Role::Sheet(c) => (c as usize).min(CHANNELS.len() - 1),
+        _ => 0,
+    };
+    let n = (t.count as usize).max(1);
+    let (a, b) = (t.eye_from.min(t.eye_to), t.eye_from.max(t.eye_to));
+    let u = a + (b - a) * (k as f32 + 0.5) / n as f32;
+    let p = ((u * px as f32) as usize).min(px.max(1) - 1);
+    let input = N_BODY + p * CHANNELS.len() + c;
+    (input, (0.03 + 0.06 * c as f32, u.clamp(0.0, 1.0)))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,7 +237,14 @@ impl Genome {
             mutation_rate: 0.1,
         };
 
-        let n_sensors = 4 + rng.below(5);
+        // Half the founders start with a small sheet and few single sensors.
+        let n_sensors = if rng.chance(0.5) {
+            let t = g.new_sheet(3 + rng.below(4) as u16, rng);
+            g.types.push(t);
+            1 + rng.below(3)
+        } else {
+            4 + rng.below(5)
+        };
         for _ in 0..n_sensors {
             let input = rng.below(n_inputs(px)) as u16;
             let t = g.new_type(Role::Sensor(input), 1, px, rng);
@@ -210,6 +267,18 @@ impl Genome {
         g
     }
 
+    /// A new sensor sheet of `count` columns on a random stretch of the eye.
+    fn new_sheet(&mut self, count: u16, rng: &mut Rng) -> NeuronType {
+        let mut t = self.new_type(Role::Sheet(rng.below(CHANNELS.len()) as u8), count, 1, rng);
+        let centre = rng.f32();
+        let half = rng.range(0.1, 0.5);
+        t.eye_from = clamp(centre - half, 0.0, 1.0);
+        t.eye_to = clamp(centre + half, 0.0, 1.0);
+        t.x = 0.03;
+        t.y = centre;
+        t
+    }
+
     fn new_type(&mut self, role: Role, count: u16, px: usize, rng: &mut Rng) -> NeuronType {
         let id = self.next_id;
         self.next_id += 1;
@@ -222,6 +291,7 @@ impl Genome {
                 let (x, y) = sensor_place(i as usize, px, rng);
                 (x, y, 0.01)
             }
+            Role::Sheet(_) => (0.03, 0.5, 0.0),
             Role::Motor(_) => (rng.range(0.75, 1.0), rng.f32(), rng.range(0.02, 0.15)),
             Role::Hidden => (rng.range(0.25, 0.75), rng.f32(), rng.range(0.02, 0.15)),
         };
@@ -239,6 +309,10 @@ impl Genome {
             gain: rng.range(0.2, 0.8),
             noise: rng.range(0.1, 0.5),
             plasticity: rng.range(0.5, 1.5),
+            eye_from: 0.0,
+            eye_to: 0.0,
+            rows: 1,
+            tiled: false,
         }
     }
 
@@ -247,7 +321,7 @@ impl Genome {
         let targets: Vec<u32> = self
             .types
             .iter()
-            .filter(|t| !matches!(t.role, Role::Sensor(_)))
+            .filter(|t| !t.is_sensor())
             .map(|t| t.id)
             .collect();
         if targets.is_empty() || self.types.is_empty() {
@@ -276,12 +350,23 @@ impl Genome {
         self.types.iter().filter(|t| t.role == Role::Hidden).count()
     }
 
-    /// Number of sensor neuron types (each reads one world value).
+    /// Number of sensor neuron types (single sensors and sheets).
     pub fn sensor_types(&self) -> usize {
+        self.types.iter().filter(|t| t.is_sensor()).count()
+    }
+
+    /// Number of sensor sheets.
+    pub fn sheets(&self) -> usize {
         self.types
             .iter()
-            .filter(|t| matches!(t.role, Role::Sensor(_)))
+            .filter(|t| matches!(t.role, Role::Sheet(_)))
             .count()
+    }
+
+    /// Genome length: neuron types plus wiring rules. Brain size can grow
+    /// without it (count genes, sheets).
+    pub fn genes(&self) -> usize {
+        self.types.len() + self.rules.len()
     }
 
     /// Return a mutated copy (asexual reproduction).
@@ -341,6 +426,24 @@ impl Genome {
             if !matches!(t.role, Role::Motor(_)) && rng.chance(0.01) {
                 t.excitatory = !t.excitatory;
             }
+            // A sheet slides along the eye, widens or narrows, and rarely
+            // switches channel.
+            if let Role::Sheet(c) = t.role {
+                if rng.chance(p) {
+                    let centre = (t.eye_from + t.eye_to) / 2.0 + rng.normal() * s * 0.3;
+                    let half = (t.eye_to - t.eye_from).abs() / 2.0;
+                    let half = clamp(half * (rng.normal() * s * 2.0).exp(), 0.01, 0.5);
+                    t.eye_from = clamp(centre - half, 0.0, 1.0);
+                    t.eye_to = clamp(centre + half, 0.0, 1.0);
+                    t.y = clamp(centre, 0.0, 1.0);
+                }
+                if rng.chance(0.005) {
+                    t.role = Role::Sheet(((c as usize + 1 + rng.below(2)) % CHANNELS.len()) as u8);
+                }
+            }
+            if t.role == Role::Hidden && rng.chance(0.005) {
+                t.tiled = !t.tiled;
+            }
             // A sensor drifts to another world value: usually the
             // neighbouring pixel, sometimes another colour, rarely anywhere.
             if let Role::Sensor(i) = t.role {
@@ -363,12 +466,15 @@ impl Genome {
         let mut total = self.total_neurons();
         for i in 0..self.types.len() {
             if rng.chance(0.06) {
-                let delta: i32 = if rng.chance(0.5) {
-                    1 + rng.below(2) as i32
-                } else {
-                    -1 - rng.below(2) as i32
-                };
                 let c = self.types[i].count as i32;
+                // Sheets and tiled layers change resolution by a fraction.
+                let scaled = matches!(self.types[i].role, Role::Sheet(_)) || self.types[i].tiled;
+                let step = if scaled { 1 + c / 5 } else { 1 };
+                let delta: i32 = if rng.chance(0.5) {
+                    step + rng.below(2) as i32
+                } else {
+                    -step - rng.below(2) as i32
+                };
                 let new_c = (c + delta).max(1);
                 let grow = new_c - c;
                 if grow > 0 && total + grow as usize > max_neurons {
@@ -380,11 +486,16 @@ impl Genome {
         }
 
         // --- Architecture: gene duplication / deletion of hidden types ---
+        // (sheets can be duplicated too: an ON/OFF pair, or a second
+        // channel, starts as a copy)
         let hidden: Vec<usize> = (0..self.types.len())
             .filter(|&i| self.types[i].role == Role::Hidden)
             .collect();
-        if !hidden.is_empty() && rng.chance(0.02) {
-            let src = hidden[rng.below(hidden.len())];
+        let dup: Vec<usize> = (0..self.types.len())
+            .filter(|&i| matches!(self.types[i].role, Role::Hidden | Role::Sheet(_)))
+            .collect();
+        if !dup.is_empty() && rng.chance(0.02) {
+            let src = dup[rng.below(dup.len())];
             let count = self.types[src].count as usize;
             if total + count <= max_neurons {
                 let mut copy = self.types[src].clone();
@@ -424,6 +535,17 @@ impl Genome {
             self.types.push(t);
         }
 
+        // A new small sheet now and then.
+        if rng.chance(0.005) && self.total_neurons() + 4 <= max_neurons {
+            let t = self.new_sheet(2 + rng.below(3) as u16, rng);
+            let from = t.id;
+            self.types.push(t);
+            if let Some(mut r) = self.random_rule(rng) {
+                r.from = from;
+                self.rules.push(r);
+            }
+        }
+
         // --- Senses: a sensor for a random world value appears, or one is
         // lost. Useless ones cost energy, so selection removes them.
         if rng.chance(0.02) && self.total_neurons() < max_neurons {
@@ -438,7 +560,7 @@ impl Genome {
             }
         }
         let sensors: Vec<usize> = (0..self.types.len())
-            .filter(|&i| matches!(self.types[i].role, Role::Sensor(_)))
+            .filter(|&i| self.types[i].is_sensor())
             .collect();
         if !sensors.is_empty() && rng.chance(0.015) {
             let victim = sensors[rng.below(sensors.len())];
@@ -480,6 +602,10 @@ mod tests {
         let mut rng = Rng::new(3);
         let g = Genome::random(&mut rng, 24);
         assert!(g.total_neurons() <= 8 + N_MOTORS + 6);
+        for seed in 0..50 {
+            let g = Genome::random(&mut Rng::new(seed), 24);
+            assert!(g.total_neurons() <= 9 + N_MOTORS + 6, "seed {seed}");
+        }
         assert!(g.sensor_types() >= 4);
         assert!(g
             .rules
@@ -499,9 +625,12 @@ mod tests {
             for r in &g.rules {
                 assert!(g.type_index(r.from).is_some());
                 let to = g.type_index(r.to).unwrap();
-                assert!(!matches!(g.types[to].role, Role::Sensor(_)));
+                assert!(!g.types[to].is_sensor());
             }
             for t in &g.types {
+                if matches!(t.role, Role::Sheet(_)) {
+                    assert!(t.eye_from >= 0.0 && t.eye_to <= 1.0 && t.count >= 1);
+                }
                 if let Role::Sensor(i) = t.role {
                     assert!((i as usize) < n_inputs(24));
                     saw_new_input |= !first.contains(&t.role);
@@ -522,5 +651,34 @@ mod tests {
         assert_eq!(input_pixel(N_BODY), Some((0, 0)));
         assert_eq!(input_pixel(N_BODY + 5), Some((1, 2)));
         assert_eq!(input_name(N_BODY + 5), "pixel 2 blue");
+    }
+
+    /// A sheet covers its stretch of the eye at any eye width: same gene,
+    /// more pixels when the eye is wider.
+    #[test]
+    fn sheets_cover_the_eye_whatever_its_width() {
+        let mut rng = Rng::new(1);
+        let mut g = Genome::random(&mut rng, 12);
+        let mut t = g.new_sheet(8, &mut rng);
+        t.role = Role::Sheet(1);
+        t.eye_from = 0.0;
+        t.eye_to = 1.0;
+        for px in [12usize, 48] {
+            let pixels: Vec<usize> = (0..8)
+                .map(|k| input_pixel(sheet_neuron(&t, k, px).0).unwrap())
+                .map(|(p, c)| {
+                    assert_eq!(c, 1);
+                    p
+                })
+                .collect();
+            assert_eq!(pixels[0], px / 16);
+            assert_eq!(pixels[7], px * 15 / 16);
+            assert!(pixels.windows(2).all(|w| w[0] < w[1]), "{pixels:?}");
+        }
+        t.count = 48;
+        let p48: std::collections::HashSet<usize> = (0..48)
+            .map(|k| input_pixel(sheet_neuron(&t, k, 48).0).unwrap().0)
+            .collect();
+        assert_eq!(p48.len(), 48, "48 columns read every pixel of a 48-pixel eye");
     }
 }
