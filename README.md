@@ -294,6 +294,31 @@ scarce that it is eaten as soon as it grows.
 
 New properties of the simulation should come with their stats.
 
+## Sharing an experiment (with Claude, or anyone)
+**Settings → Share this experiment** exports the running world as three
+files, in a folder named after the run (`evobrain-L7-t1.2M-20261210-2130`):
+
+- `summary.md`: level, settings that differ from the level's defaults, a
+  table of how the main stats moved, and the best eaters' brains. Short
+  and readable: pasting it in a chat is enough for a first look.
+- `stats.csv`: every stats row (same columns as `run --csv`).
+- `world.json`: the save file, with its history (`world.json.gz` above
+  20 MB). It resumes in the app and works with every CLI command.
+
+On **Android** the files go to *Downloads/EvoBrain/…* and the share sheet
+opens with them attached and the summary as text: pick Claude. On
+**macOS / Windows** they go to *~/Downloads/EvoBrain/…*, the folder
+opens and the summary is copied: drag the files into a Claude chat, or
+paste. From the **CLI**:
+
+```sh
+evobrain report --load world.json --out ~/Downloads   # same three files
+```
+
+`run --save` now writes the same save format as the app (world plus stats
+history), and every `--load` reads both that and older bare-world files,
+so a world from the phone can be probed or resumed on the laptop.
+
 ## Settings (in the app)
 The **Settings** tab lets you pick any level (1–9) and change the main
 numbers with − / + (hold to repeat): food regrowth, food amount and energy,

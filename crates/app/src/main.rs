@@ -6,6 +6,7 @@
 //! so the frame time goes to simulating. The world is saved automatically
 //! and resumed on the next launch.
 
+mod share;
 mod webcam;
 
 use evobrain_core::camera::{Frame, Watcher, BAND};
@@ -2603,6 +2604,29 @@ fn press_button(r: Rect, label: &str, size: f32, active: bool, taken: &mut bool)
     hit
 }
 
+#[cfg(target_os = "android")]
+const SHARE_HINT: &str = "Summary, stats and save, to Downloads/EvoBrain, then the share sheet";
+#[cfg(not(target_os = "android"))]
+const SHARE_HINT: &str = "Summary, stats and save, to Downloads/EvoBrain; summary copied";
+
+/// Exports the run (summary, stats, save) and opens a way to send it.
+fn share_experiment(app: &mut App) {
+    let source = if cfg!(target_os = "android") {
+        "Android app"
+    } else if cfg!(target_os = "macos") {
+        "macOS app"
+    } else if cfg!(windows) {
+        "Windows app"
+    } else {
+        "desktop app"
+    };
+    let now = macroquad::miniquad::date::now() as u64;
+    let r = evobrain_core::report::build(&app.world, &app.history, source, now);
+    match share::share(&r) {
+        Ok(msg) | Err(msg) => app.toast(&msg),
+    }
+}
+
 fn draw_settings(app: &mut App, r: Rect, u: f32) {
     let groups = settings_fields();
     let gap = u * 0.5;
@@ -2630,6 +2654,30 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
     let head = u * 0.8;
     let name_s = u * 0.7;
     let hint_s = u * 0.55;
+
+    // --- Share ---
+    txt_c("Share with Claude", x0, y + head * 0.6, head, TEXT, true);
+    y += head * 1.4;
+    txt_c(
+        &fit(SHARE_HINT, hint_s, false, w),
+        x0,
+        y + hint_s * 0.5,
+        hint_s,
+        DIM,
+        false,
+    );
+    y += hint_s * 1.4;
+    let sbh = u * 2.1;
+    if press_button(
+        Rect::new(x0, y, w, sbh),
+        "Share this experiment",
+        name_s * 0.9,
+        true,
+        &mut taken,
+    ) {
+        share_experiment(app);
+    }
+    y += sbh + gap * 2.0;
 
     // --- Level ---
     txt_c("Level", x0, y + head * 0.6, head, TEXT, true);

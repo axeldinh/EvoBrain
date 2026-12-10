@@ -278,6 +278,7 @@ name = "evobrain-app"
 version = "0.1.0"
 dependencies = [
  "evobrain-core",
+ "flate2",
  "macroquad",
  "nokhwa",
 ]
