@@ -288,6 +288,16 @@ between the two level-20 patterns every 5 s), on any platform.
 
 ![Camera tab](docs/camera-tab.png)
 
+- **Eye rows** (lineage B from level 20; 3 rows 800k ticks, then 5 and 9
+  rows 500k each, with food growing twice as fast): selectivity holds at
+  ×2.8–×3.9 through 3, 5 and 9 rows, and the brains take up the new rows
+  bit by bit: pixels read 15 → 34, share of sensors off the middle row
+  2% → 14–19%, the sheets' rows gene 1.2 → 2.5. Level 20 can be solved
+  with the middle row alone, so rows are not needed yet; they are adopted
+  anyway. With the usual food, the 5-row run died out at 300k ticks:
+  brains of 250 neurons took 80% of the energy and the population fell
+  to 40–60, too few to ride out bad luck; with twice the food, 110–140.
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
