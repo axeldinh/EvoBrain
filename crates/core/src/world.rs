@@ -5,7 +5,7 @@
 
 use crate::brain::Brain;
 use crate::config::Config;
-use crate::genome::{n_inputs, Genome, N_BODY};
+use crate::genome::{n_inputs, Eye, Genome, N_BODY};
 use crate::rng::Rng;
 use crate::stats::{Stats, Window};
 use serde::{Deserialize, Serialize};
@@ -330,7 +330,7 @@ impl World {
         generation: u32,
         founder: Option<u64>,
     ) {
-        let brain = Brain::develop(&genome, self.cfg.retina_pixels, &mut rng);
+        let brain = Brain::develop(&genome, self.cfg.eye(), &mut rng);
         let heading = rng.range(0.0, TAU);
         let id = self.next_id;
         self.next_id += 1;
@@ -622,14 +622,14 @@ const MAX_RAYS: usize = 256;
 
 /// Fill `a.last_sensors`: hunger, two taste pulses, then the retina.
 fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
-    let px = cfg.retina_pixels.min(MAX_RAYS / SUB_RAYS);
+    let eye = Eye::new(cfg.retina_pixels.min(MAX_RAYS / SUB_RAYS), cfg.retina_rows);
     a.last_sensors.clear();
-    a.last_sensors.resize(n_inputs(px), 0.0);
+    a.last_sensors.resize(n_inputs(eye.pixels()), 0.0);
     let s = &mut a.last_sensors;
     s[0] = (1.0 - a.energy / cfg.max_energy).clamp(0.0, 1.0);
     s[1] = a.taste[0];
     s[2] = a.taste[1];
-    render_retina(a.x, a.y, a.heading, scene, cfg, &mut s[N_BODY..]);
+    render_retina(a.x, a.y, a.heading, scene, cfg, eye, &mut s[N_BODY..]);
     for &p in &cfg.blind_pixels {
         let i = N_BODY + p as usize * 3;
         if let Some(px) = s.get_mut(i..i + 3) {
@@ -655,8 +655,22 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
 /// A 1D colour camera: `out.len() / 3` pixels from left to right, red,
 /// green, blue each. Every item is a disc: near ones look big and bright,
 /// far ones small and dim, and a near one hides what is behind it.
-fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out: &mut [f32]) {
-    let px = out.len() / 3;
+/// The retina: one ray per column (×`SUB_RAYS`), as in a 1D eye; each ray
+/// keeps its nearest item. Items are round discs facing the eye, centred
+/// at eye height; rows above and below the middle one are filled from the
+/// same hit (a pixel shows the item if it falls inside the disc, its spot
+/// if inside the spot's disc, else the background). Square pixels: each
+/// row covers as much angle as a column. With one row this is the 1D eye.
+fn render_retina(
+    x: f32,
+    y: f32,
+    heading: f32,
+    scene: &Scene,
+    cfg: &Config,
+    eye: Eye,
+    out: &mut [f32],
+) {
+    let px = eye.cols.min(MAX_RAYS / SUB_RAYS);
     let n = px * SUB_RAYS;
     if n == 0 {
         return;
@@ -664,9 +678,11 @@ fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out:
     let half = cfg.eye_half_fov;
     let step = 2.0 * half / n as f32;
     let range = cfg.eye_range;
-    let mut depth = [f32::INFINITY; MAX_RAYS];
-    let mut col = [cfg.background; MAX_RAYS];
     let bg = cfg.background;
+    let mut depth = [f32::INFINITY; MAX_RAYS];
+    // Nearest hit per ray: (u = angle from the item's centre / its angular
+    // radius, angular radius, rim colour, spot colour), already faded.
+    let mut hit: [Option<(f32, f32, [f32; 3], Option<[f32; 3]>)>; MAX_RAYS] = [None; MAX_RAYS];
 
     // Ray k looks at angle half - (k + 0.5) * step: k = 0 is the far left.
     let mut draw = |ox: f32, oy: f32, r: f32, colour: [f32; 3], core: Option<[f32; 3]>| {
@@ -688,24 +704,21 @@ fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out:
         let k0 = ((half - (rel + w)) / step - 0.5).ceil().max(0.0) as usize;
         let k1 = (k1f.floor() as usize).min(n - 1);
         let bright = 1.0 - 0.6 * d / range;
+        let fade = |c: [f32; 3]| -> [f32; 3] {
+            if cfg.fade_to_background {
+                std::array::from_fn(|i| bg[i] + (c[i] - bg[i]) * bright)
+            } else {
+                c.map(|x| x * bright)
+            }
+        };
+        let (rim, spot) = (fade(colour), core.map(fade));
         for k in k0..=k1 {
             if d >= depth[k] {
                 continue;
             }
             depth[k] = d;
-            let mut c = colour;
-            if let Some(core) = core {
-                // The middle of the disc (`core_width` of it).
-                let theta = half - (k as f32 + 0.5) * step;
-                if ((theta - rel) / w).abs() < cfg.core_width {
-                    c = core;
-                }
-            }
-            col[k] = if cfg.fade_to_background {
-                std::array::from_fn(|i| bg[i] + (c[i] - bg[i]) * bright)
-            } else {
-                c.map(|x| x * bright)
-            };
+            let theta = half - (k as f32 + 0.5) * step;
+            hit[k] = Some(((theta - rel) / w, w, rim, spot));
         }
     };
     let reach = range + cfg.rock_radius.max(cfg.item_radius);
@@ -723,10 +736,42 @@ fn render_retina(x: f32, y: f32, heading: f32, scene: &Scene, cfg: &Config, out:
         let r = &scene.rocks[i as usize];
         draw(r.x, r.y, cfg.rock_radius, rock_colour(cfg, r), None);
     });
-    for p in 0..px {
-        for c in 0..3 {
-            let sum: f32 = (0..SUB_RAYS).map(|j| col[p * SUB_RAYS + j][c]).sum();
-            out[p * 3 + c] = sum / SUB_RAYS as f32;
+    let pix_angle = 2.0 * half / px as f32;
+    let cw2 = cfg.core_width * cfg.core_width;
+    for row in 0..eye.rows {
+        let phi = (eye.mid() as f32 - row as f32) * pix_angle;
+        for p in 0..px {
+            let mut sum = [0.0f32; 3];
+            for k in p * SUB_RAYS..(p + 1) * SUB_RAYS {
+                let c = match hit[k] {
+                    // The middle row: exactly the 1D eye (every ray that
+                    // hits shows the item; the spot by angle alone).
+                    Some((u, _, rim, spot)) if row == eye.mid() => match spot {
+                        Some(sc) if u.abs() < cfg.core_width => sc,
+                        _ => rim,
+                    },
+                    Some((u, w, rim, spot)) => {
+                        let v = phi / w;
+                        let r2 = u * u + v * v;
+                        if r2 > 1.0 {
+                            bg
+                        } else {
+                            match spot {
+                                Some(sc) if r2 < cw2 => sc,
+                                _ => rim,
+                            }
+                        }
+                    }
+                    None => bg,
+                };
+                for i in 0..3 {
+                    sum[i] += c[i];
+                }
+            }
+            let slot = eye.slot(p, row);
+            for i in 0..3 {
+                out[slot * 3 + i] = sum[i] / SUB_RAYS as f32;
+            }
         }
     }
 }
@@ -778,7 +823,7 @@ mod tests {
     fn test_agent(cfg: &Config) -> Agent {
         let mut rng = Rng::new(1);
         let g = Genome::random(&mut rng, cfg.retina_pixels);
-        let brain = Brain::develop(&g, cfg.retina_pixels, &mut rng);
+        let brain = Brain::develop(&g, cfg.eye(), &mut rng);
         Agent {
             id: 1,
             founder: 1,
@@ -1008,6 +1053,26 @@ mod tests {
         let food = look(&cfg, vec![item(110.0, 100.0, 0)], vec![]);
         let poison = look(&cfg, vec![item(110.0, 100.0, 1)], vec![]);
         assert!(food[mid] > food[edge] && poison[mid] < poison[edge]);
+    }
+
+    #[test]
+    fn rows_see_above_and_below_near_items_only() {
+        let mut cfg = Config::at_level(20);
+        cfg.retina_noise = 0.0;
+        cfg.colour_jitter = 0.0;
+        let flat = look(&cfg, vec![item(110.0, 100.0, 1)], vec![]);
+        cfg.retina_rows = 3;
+        let eye = cfg.eye();
+        let near = look(&cfg, vec![item(110.0, 100.0, 1)], vec![]);
+        let far = look(&cfg, vec![item(150.0, 100.0, 1)], vec![]);
+        assert_eq!(near.len(), N_BODY + eye.pixels() * 3);
+        // The middle row is the 1D eye, exactly.
+        assert_eq!(&near[..N_BODY + 12 * 3], &flat[..]);
+        let at = |s: &[f32], col: usize, row: usize| s[N_BODY + eye.slot(col, row) * 3];
+        let mid = eye.cols / 2;
+        // A near item fills the rows above and below; a far one does not.
+        assert!((at(&near, mid, 0) - 0.5).abs() > 0.1 && (at(&near, mid, 2) - 0.5).abs() > 0.1);
+        assert!((at(&far, mid, 0) - 0.5).abs() < 1e-6 && (at(&far, mid, 1) - 0.5).abs() > 0.05);
     }
 
     #[test]

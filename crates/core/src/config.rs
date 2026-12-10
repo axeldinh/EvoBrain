@@ -69,6 +69,11 @@ pub struct Config {
     // --- Bodies ---
     /// Width of the retina in pixels (each with red, green, blue).
     pub retina_pixels: usize,
+    /// Rows of the retina (odd; 1 = a 1D eye). Extra rows look above and
+    /// below the middle one; the middle row stays where a 1D eye's pixels
+    /// are, so brains keep working when rows change. See `genome::Eye`.
+    #[serde(default = "one_row")]
+    pub retina_rows: usize,
     pub eat_radius: f32,
     pub eye_range: f32,
     /// Half field of view, radians.
@@ -138,6 +143,7 @@ impl Default for Config {
             item_radius: 3.0,
 
             retina_pixels: 12,
+            retina_rows: 1,
             eat_radius: 5.0,
             eye_range: 60.0,
             eye_half_fov: 1.05, // ~60 degrees
@@ -223,7 +229,16 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
     }
 }
 
+fn one_row() -> usize {
+    1
+}
+
 impl Config {
+    /// The retina's size.
+    pub fn eye(&self) -> crate::genome::Eye {
+        crate::genome::Eye::new(self.retina_pixels, self.retina_rows)
+    }
+
     /// Set the environment of a level, keeping every other setting. Levels
     /// only change what the world looks like and how it behaves; they never
     /// tell an agent what to do. Each step is small: a lineage that copes

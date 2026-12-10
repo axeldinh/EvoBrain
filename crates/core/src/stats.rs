@@ -206,6 +206,16 @@ pub struct Window {
     /// pattern in this level); eating happens at `eat_radius`.
     #[serde(default)]
     pub pattern_range: f32,
+    /// Rows of the retina (1 = a 1D eye).
+    #[serde(default)]
+    pub retina_rows: usize,
+    /// Share of retina sensor neurons reading rows other than the middle
+    /// one (0 with a 1D eye).
+    #[serde(default)]
+    pub off_middle_share: f32,
+    /// Mean rows of a sensor sheet (the gene; only rows the eye has count).
+    #[serde(default)]
+    pub mean_sheet_rows: f32,
     /// Retina pixels covered by an eye patch (probes).
     #[serde(default)]
     pub blind_pixels: usize,
@@ -282,11 +292,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2}",
             self.tick,
             self.population,
             self.good_colour,
@@ -358,6 +368,9 @@ impl Window {
             csv_opt(self.meal_speed),
             self.one_pixel_cue,
             self.blind_pixels,
+            self.retina_rows,
+            self.off_middle_share,
+            self.mean_sheet_rows,
         )
     }
 }
@@ -456,6 +469,7 @@ impl Stats {
         }
 
         // Genome: length, sheets, tiled layers.
+        let mut sheet_rows = 0usize;
         let (mut sheet_neurons, mut sheets, mut hidden_t, mut tiled) =
             (0usize, 0usize, 0usize, 0usize);
         for a in agents {
@@ -464,6 +478,7 @@ impl Stats {
                     Role::Sheet(_) => {
                         sheets += 1;
                         sheet_neurons += t.count as usize;
+                        sheet_rows += t.rows as usize;
                     }
                     Role::Hidden => {
                         hidden_t += 1;
@@ -486,7 +501,7 @@ impl Stats {
                 let Some((p, _)) = input_pixel(input as usize) else {
                     continue;
                 };
-                let u = (p as f32 + 0.5) / cfg.retina_pixels.max(1) as f32;
+                let u = (cfg.eye().place(p).0 as f32 + 0.5) / cfg.retina_pixels.max(1) as f32;
                 let exc = a.genome.types[b.ntype[neuron as usize] as usize].excitatory;
                 for syn in &b.out[neuron as usize] {
                     let e = &mut acc[syn.post as usize];
@@ -529,11 +544,13 @@ impl Stats {
         }
 
         // Eyes: which world values the sensor neurons read.
-        let px = cfg.retina_pixels.max(1);
+        let eye = cfg.eye();
+        let px = eye.cols;
         let (mut sensors, mut body, mut centre) = (0usize, 0usize, 0usize);
+        let mut off_middle = 0usize;
         let mut channel = [0usize; 3];
         let mut pixels_read = 0usize;
-        let mut seen = vec![false; px];
+        let mut seen = vec![false; eye.pixels()];
         let mut inhib_sensors = 0usize;
         for a in agents {
             seen.iter_mut().for_each(|v| *v = false);
@@ -546,10 +563,14 @@ impl Stats {
                     None => body += 1,
                     Some((p, c)) => {
                         channel[c] += 1;
-                        if p * 3 >= px && p * 3 < 2 * px {
+                        let (col, row) = eye.place(p);
+                        if col * 3 >= px && col * 3 < 2 * px {
                             centre += 1;
                         }
-                        if p < px && !seen[p] {
+                        if row != eye.mid() {
+                            off_middle += 1;
+                        }
+                        if p < seen.len() && !seen[p] {
                             seen[p] = true;
                             pixels_read += 1;
                         }
@@ -640,6 +661,13 @@ impl Stats {
             pattern_range: crate::world::pattern_range(cfg),
             one_pixel_cue: crate::world::one_pixel_cue(cfg),
             blind_pixels: cfg.blind_pixels.len(),
+            retina_rows: eye.rows,
+            off_middle_share: share(off_middle as u64, (sensors - body) as u64).unwrap_or(0.0),
+            mean_sheet_rows: if sheets > 0 {
+                sheet_rows as f32 / sheets as f32
+            } else {
+                0.0
+            },
             poison_energy: cfg.poison_energy,
             neuron_cost: cfg.neuron_cost,
             meal_speed: {

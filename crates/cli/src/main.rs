@@ -1,15 +1,22 @@
 //! Headless runner for long evolutions.
 //!
-//! evobrain run   [--preset level1..level9|forage|learn] [--level N] [--seed N]
+//! evobrain run   [--preset level1..level20|forage|learn] [--level N] [--seed N]
 //!                [--ticks N] [--every N]
 //!                [--csv log.csv] [--save world.json] [--load world.json]
-//!                [--config cfg.json]
+//!                [--config cfg.json] [--set key=json]...
 //! evobrain config [--preset NAME]      print a config file to edit
 //! evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense
+//! evobrain probe --load FILE [--level N] [--set key=json]... [--ticks N]
+//!     test a saved population, frozen (no births, no newcomers), in a
+//!     changed world
+//! evobrain watch --load FILE --images DIR [--agent ID] [--ticks N] [--loops N]
+//!     [--csv FILE] [--strip FILE.png] [--no-adapt]
+//!     a saved brain watches a folder of images through its camera eye
 //! evobrain report --load world.json [--out DIR]   files to share a run (summary.md, stats.csv, world.json)
 //!
 //! `--save` writes a save file with the stats history, the same format as
 //! the app's `world.json`; `--load` reads both those and older bare worlds.
+//! `--set key=json` changes any config field, e.g. `--set retina_rows=3`.
 
 use evobrain_core::report;
 use evobrain_core::stats::Window;
@@ -42,7 +49,7 @@ fn main() {
         _ => {
             eprintln!(
                 "EvoBrain headless runner\n\n\
-                 evobrain run [--preset level1..level9|forage|learn] [--level N] [--seed N] [--ticks N] [--every N]\n\
+                 evobrain run [--preset level1..level20|forage|learn] [--level N] [--seed N] [--ticks N] [--every N] [--set key=json]...\n\
                  \x20            [--csv log.csv] [--save world.json] [--load world.json] [--config cfg.json]\n\
                  evobrain config [--preset NAME]   print an editable config\n\
                  evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense synapse updates\n\
@@ -123,6 +130,8 @@ fn run(args: &[String]) {
     if let Some(l) = arg(args, "--level") {
         world.set_level(l.parse().unwrap_or_else(|_| die("bad level")));
     }
+    // --set key=json changes any config field (after --level).
+    apply_sets(&mut world, args);
 
     let mut csv = arg(args, "--csv").map(|p| {
         let mut f = fs::File::create(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
@@ -231,7 +240,7 @@ fn bench(args: &[String]) {
         .unwrap_or(1.0);
     let mut rng = Rng::new(1);
     let g = benchmark_genome(&mut rng, hidden);
-    let brain = Brain::develop(&g, 12, &mut rng);
+    let brain = Brain::develop(&g, evobrain_core::genome::Eye::new(12, 1), &mut rng);
     println!(
         "brain: {} neurons, {} synapses ({:.0} per neuron), {} ticks",
         brain.len(),
@@ -510,4 +519,29 @@ fn watch(args: &[String]) {
         img.save(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
         println!("strip saved to {p}");
     }
+}
+
+/// `--set key=json` (repeatable): change any config field.
+fn apply_sets(world: &mut World, args: &[String]) {
+    let sets: Vec<&String> = args
+        .windows(2)
+        .filter(|w| w[0] == "--set")
+        .map(|w| &w[1])
+        .collect();
+    if sets.is_empty() {
+        return;
+    }
+    let mut cfg = serde_json::to_value(&world.cfg).expect("config to json");
+    for s in sets {
+        let (k, v) = s
+            .split_once('=')
+            .unwrap_or_else(|| die("--set needs key=json"));
+        let v: serde_json::Value =
+            serde_json::from_str(v).unwrap_or_else(|_| die(&format!("--set {k}: bad json")));
+        match cfg.get_mut(k) {
+            Some(slot) => *slot = v,
+            None => die(&format!("--set: no config field {k}")),
+        }
+    }
+    world.cfg = serde_json::from_value(cfg).unwrap_or_else(|e| die(&format!("--set: {e}")));
 }
