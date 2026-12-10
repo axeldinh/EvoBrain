@@ -12,19 +12,34 @@
 use crate::rng::Rng;
 use serde::{Deserialize, Serialize};
 
-/// Sensor channels (inputs from the body).
-pub const SENSOR_NAMES: [&str; 9] = [
-    "eye L colour A",
-    "eye C colour A",
-    "eye R colour A",
-    "eye L colour B",
-    "eye C colour B",
-    "eye R colour B",
-    "hunger",
-    "taste A",
-    "taste B",
-];
-pub const N_SENSORS: usize = SENSOR_NAMES.len();
+/// Inputs ("world values") a sensor neuron can read. The first few come
+/// from the body; the rest are the retina: `retina_pixels` pixels from left
+/// to right, each with a red, green and blue channel. Which values a brain
+/// reads is not fixed: sensor neuron types are genes that pick one input,
+/// appear at random, move to another input, and disappear when they do not
+/// pay for their energy.
+pub const BODY_INPUTS: [&str; 3] = ["hunger", "taste A", "taste B"];
+pub const N_BODY: usize = BODY_INPUTS.len();
+pub const CHANNELS: [&str; 3] = ["red", "green", "blue"];
+
+/// Total number of inputs for a retina of `px` pixels.
+pub fn n_inputs(px: usize) -> usize {
+    N_BODY + px * CHANNELS.len()
+}
+
+/// (pixel, channel) for a retina input, `None` for a body input.
+pub fn input_pixel(input: usize) -> Option<(usize, usize)> {
+    input
+        .checked_sub(N_BODY)
+        .map(|k| (k / CHANNELS.len(), k % CHANNELS.len()))
+}
+
+pub fn input_name(input: usize) -> String {
+    match input_pixel(input) {
+        None => BODY_INPUTS[input].to_owned(),
+        Some((p, c)) => format!("pixel {} {}", p + 1, CHANNELS[c]),
+    }
+}
 
 /// Motor channels (outputs to the body).
 pub const MOTOR_NAMES: [&str; 2] = ["left wheel", "right wheel"];
@@ -32,7 +47,8 @@ pub const N_MOTORS: usize = MOTOR_NAMES.len();
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
-    Sensor(u8),
+    /// Reads one input (see [`input_name`]).
+    Sensor(u16),
     Motor(u8),
     Hidden,
 }
@@ -117,10 +133,40 @@ fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
     x.max(lo).min(hi)
 }
 
+/// Where a sensor for `input` sits on the brain sheet: retina sensors in
+/// retina order along y, one column per colour; body sensors anywhere.
+fn sensor_place(input: usize, px: usize, rng: &mut Rng) -> (f32, f32) {
+    match input_pixel(input) {
+        Some((p, c)) => (0.03 + 0.06 * c as f32, (p as f32 + 0.5) / px.max(1) as f32),
+        None => (0.2, rng.f32()),
+    }
+}
+
+/// A new world value for a sensor that mutates.
+fn retarget(input: usize, px: usize, rng: &mut Rng) -> usize {
+    let n = n_inputs(px);
+    match input_pixel(input) {
+        Some((p, c)) if p < px && rng.chance(0.7) => {
+            if rng.chance(0.7) {
+                let q = if rng.chance(0.5) {
+                    p.saturating_sub(1)
+                } else {
+                    (p + 1).min(px - 1)
+                };
+                N_BODY + q * CHANNELS.len() + c
+            } else {
+                N_BODY + p * CHANNELS.len() + rng.below(CHANNELS.len())
+            }
+        }
+        _ => rng.below(n),
+    }
+}
+
 impl Genome {
-    /// A tiny random genome: every sensor and motor type with one neuron,
-    /// one small hidden type, and a few random wiring rules.
-    pub fn random(rng: &mut Rng) -> Genome {
+    /// A tiny random genome: a few sensor neurons reading random world
+    /// values, the two motors, one small hidden type and a few random wiring
+    /// rules. `px` = retina width in pixels.
+    pub fn random(rng: &mut Rng, px: usize) -> Genome {
         let mut g = Genome {
             types: Vec::new(),
             rules: Vec::new(),
@@ -141,16 +187,18 @@ impl Genome {
             mutation_rate: 0.1,
         };
 
-        for s in 0..N_SENSORS {
-            let t = g.new_type(Role::Sensor(s as u8), 1, rng);
+        let n_sensors = 4 + rng.below(5);
+        for _ in 0..n_sensors {
+            let input = rng.below(n_inputs(px)) as u16;
+            let t = g.new_type(Role::Sensor(input), 1, px, rng);
             g.types.push(t);
         }
         for m in 0..N_MOTORS {
-            let t = g.new_type(Role::Motor(m as u8), 1, rng);
+            let t = g.new_type(Role::Motor(m as u8), 1, px, rng);
             g.types.push(t);
         }
         let hidden_count = 2 + rng.below(4) as u16;
-        let t = g.new_type(Role::Hidden, hidden_count, rng);
+        let t = g.new_type(Role::Hidden, hidden_count, px, rng);
         g.types.push(t);
 
         let n_rules = 4 + rng.below(6);
@@ -162,14 +210,20 @@ impl Genome {
         g
     }
 
-    fn new_type(&mut self, role: Role, count: u16, rng: &mut Rng) -> NeuronType {
+    fn new_type(&mut self, role: Role, count: u16, px: usize, rng: &mut Rng) -> NeuronType {
         let id = self.next_id;
         self.next_id += 1;
         // Rough default layout: sensors on the left, motors on the right.
-        let x = match role {
-            Role::Sensor(_) => rng.range(0.0, 0.25),
-            Role::Motor(_) => rng.range(0.75, 1.0),
-            Role::Hidden => rng.range(0.25, 0.75),
+        // Retina sensors are laid out like the retina (top of the sheet =
+        // left of the eye), so wiring rules with a short reach give local
+        // receptive fields.
+        let (x, y, spread) = match role {
+            Role::Sensor(i) => {
+                let (x, y) = sensor_place(i as usize, px, rng);
+                (x, y, 0.01)
+            }
+            Role::Motor(_) => (rng.range(0.75, 1.0), rng.f32(), rng.range(0.02, 0.15)),
+            Role::Hidden => (rng.range(0.25, 0.75), rng.f32(), rng.range(0.02, 0.15)),
         };
         NeuronType {
             id,
@@ -180,8 +234,8 @@ impl Genome {
             tau: rng.range(4.0, 20.0),
             refractory: 2,
             x,
-            y: rng.f32(),
-            spread: rng.range(0.02, 0.15),
+            y,
+            spread,
             gain: rng.range(0.2, 0.8),
             noise: rng.range(0.1, 0.5),
             plasticity: rng.range(0.5, 1.5),
@@ -222,14 +276,22 @@ impl Genome {
         self.types.iter().filter(|t| t.role == Role::Hidden).count()
     }
 
+    /// Number of sensor neuron types (each reads one world value).
+    pub fn sensor_types(&self) -> usize {
+        self.types
+            .iter()
+            .filter(|t| matches!(t.role, Role::Sensor(_)))
+            .count()
+    }
+
     /// Return a mutated copy (asexual reproduction).
-    pub fn mutated(&self, rng: &mut Rng, max_neurons: usize) -> Genome {
+    pub fn mutated(&self, rng: &mut Rng, max_neurons: usize, px: usize) -> Genome {
         let mut g = self.clone();
-        g.mutate(rng, max_neurons);
+        g.mutate(rng, max_neurons, px);
         g
     }
 
-    pub fn mutate(&mut self, rng: &mut Rng, max_neurons: usize) {
+    pub fn mutate(&mut self, rng: &mut Rng, max_neurons: usize, px: usize) {
         // The mutation rate itself evolves (log-normal step).
         self.mutation_rate = clamp(self.mutation_rate * (0.15 * rng.normal()).exp(), 0.01, 0.5);
         let s = self.mutation_rate;
@@ -273,8 +335,22 @@ impl Genome {
                 let r = t.refractory as i32 + if rng.chance(0.5) { 1 } else { -1 };
                 t.refractory = r.clamp(0, 20) as u8;
             }
-            if t.role == Role::Hidden && rng.chance(0.01) {
+            // Hidden and sensor neurons may switch sign: an inhibitory
+            // sensor lets one channel be compared with another directly
+            // (red minus green, bright edges minus a dark centre).
+            if !matches!(t.role, Role::Motor(_)) && rng.chance(0.01) {
                 t.excitatory = !t.excitatory;
+            }
+            // A sensor drifts to another world value: usually the
+            // neighbouring pixel, sometimes another colour, rarely anywhere.
+            if let Role::Sensor(i) = t.role {
+                if rng.chance(0.01) {
+                    let new = retarget(i as usize, px, rng);
+                    let (x, y) = sensor_place(new, px, rng);
+                    t.role = Role::Sensor(new as u16);
+                    t.x = x;
+                    t.y = y;
+                }
             }
         }
         for r in self.rules.iter_mut() {
@@ -342,9 +418,33 @@ impl Genome {
             self.rules.retain(|r| r.from != id && r.to != id);
         }
         // A brand-new small hidden type now and then.
+        let total = self.total_neurons();
         if rng.chance(0.005) && total + 2 <= max_neurons {
-            let t = self.new_type(Role::Hidden, 2, rng);
+            let t = self.new_type(Role::Hidden, 2, px, rng);
             self.types.push(t);
+        }
+
+        // --- Senses: a sensor for a random world value appears, or one is
+        // lost. Useless ones cost energy, so selection removes them.
+        if rng.chance(0.02) && self.total_neurons() < max_neurons {
+            let input = rng.below(n_inputs(px)) as u16;
+            let t = self.new_type(Role::Sensor(input), 1, px, rng);
+            let from = t.id;
+            self.types.push(t);
+            // Born with one outgoing rule so that it can matter at once.
+            if let Some(mut r) = self.random_rule(rng) {
+                r.from = from;
+                self.rules.push(r);
+            }
+        }
+        let sensors: Vec<usize> = (0..self.types.len())
+            .filter(|&i| matches!(self.types[i].role, Role::Sensor(_)))
+            .collect();
+        if !sensors.is_empty() && rng.chance(0.015) {
+            let victim = sensors[rng.below(sensors.len())];
+            let id = self.types[victim].id;
+            self.types.remove(victim);
+            self.rules.retain(|r| r.from != id && r.to != id);
         }
 
         // --- Wiring rules ---
@@ -378,8 +478,9 @@ mod tests {
     #[test]
     fn random_genome_is_tiny() {
         let mut rng = Rng::new(3);
-        let g = Genome::random(&mut rng);
-        assert!(g.total_neurons() <= N_SENSORS + N_MOTORS + 6);
+        let g = Genome::random(&mut rng, 24);
+        assert!(g.total_neurons() <= 8 + N_MOTORS + 6);
+        assert!(g.sensor_types() >= 4);
         assert!(g
             .rules
             .iter()
@@ -389,22 +490,37 @@ mod tests {
     #[test]
     fn mutation_respects_cap_and_rule_integrity() {
         let mut rng = Rng::new(7);
-        let mut g = Genome::random(&mut rng);
+        let mut g = Genome::random(&mut rng, 24);
+        let mut saw_new_input = false;
+        let first: Vec<Role> = g.types.iter().map(|t| t.role).collect();
         for _ in 0..5000 {
-            g.mutate(&mut rng, 60);
+            g.mutate(&mut rng, 60, 24);
             assert!(g.total_neurons() <= 60);
             for r in &g.rules {
                 assert!(g.type_index(r.from).is_some());
                 let to = g.type_index(r.to).unwrap();
                 assert!(!matches!(g.types[to].role, Role::Sensor(_)));
             }
-            // Sensors and motors are never lost.
-            for s in 0..N_SENSORS {
-                assert!(g.types.iter().any(|t| t.role == Role::Sensor(s as u8)));
+            for t in &g.types {
+                if let Role::Sensor(i) = t.role {
+                    assert!((i as usize) < n_inputs(24));
+                    saw_new_input |= !first.contains(&t.role);
+                }
             }
+            // Motors are never lost (sensors may be).
             for m in 0..N_MOTORS {
                 assert!(g.types.iter().any(|t| t.role == Role::Motor(m as u8)));
             }
         }
+        assert!(saw_new_input, "sensors should explore new world values");
+    }
+
+    #[test]
+    fn input_layout() {
+        assert_eq!(n_inputs(24), 3 + 72);
+        assert_eq!(input_pixel(0), None);
+        assert_eq!(input_pixel(N_BODY), Some((0, 0)));
+        assert_eq!(input_pixel(N_BODY + 5), Some((1, 2)));
+        assert_eq!(input_name(N_BODY + 5), "pixel 2 blue");
     }
 }

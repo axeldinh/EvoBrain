@@ -2,7 +2,8 @@
 
 Brains that are not trained: they **evolve**.
 
-Agents in a 2D world carry small spiking brains grown from a genome. Nobody
+Agents in a 2D world carry small spiking brains grown from a genome, and see
+the world through a small colour retina. Nobody
 tells them what to do: there is no fitness function, no loss, no score. An
 agent that gathers enough energy splits off a mutated child; one that runs out
 dies. Whatever helps a lineage leave descendants spreads. The only thing we
@@ -18,6 +19,13 @@ where it pays.
 ### Genome → brain (development)
 The genome does not list synapses. It holds rules for growing a brain:
 
+- **Sensor neuron types**: each reads one *world value* picked at random:
+  one channel (red, green or blue) of one retina pixel, hunger, or a taste.
+  New sensors appear at random, drift to a neighbouring pixel or another
+  colour, flip to inhibitory, and disappear; useless ones cost energy, so
+  selection removes them. Which pixels and colours a brain reads evolves.
+  Retina sensors sit on the brain sheet in retina order, so short-reach
+  wiring rules give local receptive fields.
 - **Neuron types**: each with a *count gene*, excitatory or inhibitory,
   firing threshold, membrane time constant, refractory period, a place on a
   2D "brain sheet", spontaneous noise, and a plasticity multiplier.
@@ -40,14 +48,35 @@ The genome does not list synapses. It holds rules for growing a brain:
   pruning threshold…) are genes and evolve.
 
 ### Body and world
-- Eyes: 3 sectors (left, centre, right) × 2 colours, reporting the nearest
-  item. Plus hunger and two taste channels. Two wheels.
-- Food of two colours drifts around; one is edible, the other is poison.
-  Each colour regrows at a limited rate, so the world has a carrying capacity.
+- Eyes: a 1D colour retina, 12 pixels × (red, green, blue) over a 120°
+  field of view, rendered by casting rays: items are discs, near ones look
+  big and bright, far ones small and dim, and near ones hide far ones. The
+  brain gets raw pixels and has to find the food itself. Plus hunger and two
+  taste channels. Two wheels.
+- Food of two kinds drifts around; one is edible, the other is poison.
+  Each kind regrows at a limited rate, so the world has a carrying capacity.
 - **Energy is everything**: every neuron, synapse, spike and movement costs
   energy. A bigger brain only survives if it pays for itself.
 - Reproduction is asexual: at an evolvable energy threshold, the parent gives
   part of its energy to a mutated copy. The mutation rate evolves too.
+
+### Levels: a world that gets harder, by hand
+The **Level** button in the app (or `--level N` in the CLI) changes the
+world while the agents stay, so a lineage that copes with one level gets a
+chance at the next. Levels only change what things look like and how the
+world behaves; they never tell an agent what to do.
+
+| Level | World | What it takes |
+|---|---|---|
+| 1 Colours | red food vs blue food | one pixel channel |
+| 2 Hues | red-orange vs purple, each item a bit different, noisy eyes | channels, roughly |
+| 3 Shades | orange vs yellow-green | comparing red with green (brightness falls with distance) |
+| 4 Patterns | same colour; poison has a dark core | several pixels: bright edges, dark centre, up close |
+| 5 Clutter | patterns plus 120 rocks that look a bit like food | telling an object from the rest |
+| 6 Switch | clutter, and the edible kind swaps every 2500 ticks | learning during life |
+
+Next steps towards real images: a 2D retina (a small image), then a ground
+made of real photographs where what is edible is a region of the picture.
 
 ### The levers (environment only)
 All in `Config` (`evobrain config` prints an editable file):
@@ -59,15 +88,22 @@ All in `Config` (`evobrain config` prints an editable file):
 | Neuron/synapse/spike costs | Small, efficient brains unless intelligence pays |
 | Food regrowth | Competition, carrying capacity |
 
-Presets: `forage` (colours fixed) and `learn` (colours swap every 2500 ticks).
+Presets: `level1` … `level6`, `forage` (= level 1) and `learn` (level 1
+colours swapping every 2500 ticks).
 
-## What happens (first runs)
-With colours fixed, a self-sustaining lineage appears after ~100k ticks.
-After ~250 generations only ~12% of the food lying around is edible (poison
-piles up because it is avoided), yet ~55% of meals are edible: evolution
-discovered colour-selective foraging, often with Braitenberg-like reflex
-brains (eyes wired almost directly to the wheels). Next step: switch on the
-colour flips and see whether learning brains take over.
+## What happens (first runs, retina)
+- **Level 1**: a self-sustaining lineage appears after 150k–350k ticks.
+  By 600k ticks edible food is eaten ~5× more readily than poison
+  (selectivity ×4–×7). The brains read red and blue and drop green (useless
+  here), mostly from the sides of the retina: Braitenberg-like reflexes,
+  pixels wired almost straight to the wheels.
+- **Level 2** (from that lineage): selectivity ×3–×4.6 after 800k ticks.
+  A first version that jumped straight to orange vs ochre was too big a
+  step: the eyes withered (×1.1). A harsher poison to force it killed the
+  lineage outright. Small steps work; big ones do not.
+- **Levels 3–4** are hard: ×1.3–×2 at level 3 and ×1.1–×1.5 at level 4 after
+  900k ticks. Letting sensors evolve to be inhibitory (direct "red minus
+  green") helped a little. These are the levels to leave running for long.
 
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
@@ -80,6 +116,12 @@ the simulation.
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, learning/growth/mutation-rate genes | Do brains learn within a lifetime? |
 | Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
 | Brains | neurons, synapses, hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost? |
+| Eyes | level, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses | What do the eyes look at? |
+
+**Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
+poison lying): ×1 means no preference. It is the number to watch, because
+the plain share of edible meals sticks near 50% when edible food is so
+scarce that it is eaten as soon as it grows.
 
 New properties of the simulation should come with their stats.
 
@@ -88,9 +130,11 @@ New properties of the simulation should come with their stats.
   stats. Deterministic: same seed (or same save file) → same history.
 - `crates/app`: viewer (macroquad) for Android, macOS, Windows, Linux. Tap an
   agent to see its brain fire and its family highlighted; the other tabs
-  hold the graphs, one page per theme. "World off" hides the world so the
+  hold the graphs, one page per theme. The agent page shows what its retina
+  sees right now and which pixels its sensor neurons read. "World off" hides the world so the
   frame time goes to simulating (at Max speed the screen then refreshes
-  about 10 times a second). The switch in the world's corner picks the
+  about 10 times a second). Worlds saved before the retina are not resumed:
+  the app starts a new one. The switch in the world's corner picks the
   look: **Simple** (plain dots, cheapest) or **Showcase** for demos
   (creatures with eyes, beating fins and trails, glowing food, spiky
   poison, brains that glow when they fire, animated births and deaths). The world autosaves and resumes on the next
@@ -99,9 +143,9 @@ New properties of the simulation should come with their stats.
 
 ```sh
 cargo run --release -p evobrain-app                 # viewer
-cargo run --release -p evobrain-cli -- run --preset learn --ticks 2000000 \
+cargo run --release -p evobrain-cli -- run --preset level1 --ticks 2000000 \
     --csv log.csv --save world.json                 # long headless run
-cargo run --release -p evobrain-cli -- run --load world.json   # resume
+cargo run --release -p evobrain-cli -- run --load world.json --level 2   # resume, harder
 ```
 
 ## Releases

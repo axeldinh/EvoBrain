@@ -2,6 +2,7 @@
 //! back into the simulation.
 
 use crate::config::Config;
+use crate::genome::input_pixel;
 use crate::world::{Agent, Food};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -61,6 +62,9 @@ pub struct Stats {
     pruned_at_last_window: u64,
     #[serde(default)]
     last_window_tick: u64,
+    /// Times the level was changed by hand.
+    #[serde(default)]
+    pub level_changes: u64,
 }
 
 /// One row of the run log. Fields added after the first version carry
@@ -80,6 +84,12 @@ pub struct Window {
     /// colour-blind eater would score. Accuracy above this = real preference.
     #[serde(default)]
     pub edible_share: f32,
+    /// How much more likely an edible item is to be eaten than a poison
+    /// one, given what lies around: (good/bad meals) / (edible/poison
+    /// lying). 1 = no preference. Unlike `accuracy`, it stays meaningful
+    /// when edible food is scarce because it is eaten as soon as it grows.
+    #[serde(default)]
+    pub selectivity: Option<f32>,
     pub births: u64,
     pub deaths: u64,
     pub reseeds: u64,
@@ -144,6 +154,36 @@ pub struct Window {
     /// Share of neurons that are inhibitory.
     #[serde(default)]
     pub inhibitory_share: f32,
+
+    // --- Eyes ---
+    /// Environment level (see `config::level_info`).
+    #[serde(default)]
+    pub level: u8,
+    /// Sensor neurons per agent (all inputs).
+    #[serde(default)]
+    pub mean_sensor_neurons: f32,
+    /// Different retina pixels an agent reads (any colour).
+    #[serde(default)]
+    pub mean_retina_pixels: f32,
+    /// Share of sensor neurons reading the body (hunger, taste) rather
+    /// than the retina.
+    #[serde(default)]
+    pub body_sensor_share: f32,
+    /// Share of retina sensor neurons on the red, green and blue channel.
+    #[serde(default)]
+    pub red_share: f32,
+    #[serde(default)]
+    pub green_share: f32,
+    #[serde(default)]
+    pub blue_share: f32,
+    /// Share of retina sensor neurons looking at the middle third of the
+    /// field of view (1/3 if the eyes look everywhere alike).
+    #[serde(default)]
+    pub centre_share: f32,
+    /// Share of sensor neurons that are inhibitory (they subtract their
+    /// world value, e.g. red minus green).
+    #[serde(default)]
+    pub inhibitory_sensor_share: f32,
 }
 
 fn share(num: u64, den: u64) -> Option<f32> {
@@ -155,11 +195,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4}",
             self.tick,
             self.population,
             self.good_colour,
@@ -197,6 +237,16 @@ impl Window {
             self.brain_energy_share,
             self.mean_firing_rate,
             self.inhibitory_share,
+            self.level,
+            self.mean_sensor_neurons,
+            self.mean_retina_pixels,
+            self.body_sensor_share,
+            self.red_share,
+            self.green_share,
+            self.blue_share,
+            self.centre_share,
+            csv_opt(self.selectivity),
+            self.inhibitory_sensor_share,
         )
     }
 }
@@ -283,6 +333,43 @@ impl Stats {
             neurons += a.brain.len();
         }
 
+        // Eyes: which world values the sensor neurons read.
+        let px = cfg.retina_pixels.max(1);
+        let (mut sensors, mut body, mut centre) = (0usize, 0usize, 0usize);
+        let mut channel = [0usize; 3];
+        let mut pixels_read = 0usize;
+        let mut seen = vec![false; px];
+        let mut inhib_sensors = 0usize;
+        for a in agents {
+            seen.iter_mut().for_each(|v| *v = false);
+            for &(neuron, input) in &a.brain.sensor_neurons {
+                sensors += 1;
+                if !a.genome.types[a.brain.ntype[neuron as usize] as usize].excitatory {
+                    inhib_sensors += 1;
+                }
+                match input_pixel(input as usize) {
+                    None => body += 1,
+                    Some((p, c)) => {
+                        channel[c] += 1;
+                        if p * 3 >= px && p * 3 < 2 * px {
+                            centre += 1;
+                        }
+                        if p < px && !seen[p] {
+                            seen[p] = true;
+                            pixels_read += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let retina = (sensors - body).max(1) as f32;
+
+        let edible_lying = food.iter().filter(|f| f.kind == good_colour).count();
+        let poison_lying = food.len() - edible_lying;
+        let selectivity = (c.ate_bad > 0 && edible_lying > 0 && poison_lying > 0).then(|| {
+            (c.ate_good as f32 / c.ate_bad as f32) / (edible_lying as f32 / poison_lying as f32)
+        });
+
         let w = Window {
             tick,
             population: agents.len(),
@@ -296,6 +383,7 @@ impl Stats {
             } else {
                 food.iter().filter(|f| f.kind == good_colour).count() as f32 / food.len() as f32
             },
+            selectivity,
             births: c.births,
             deaths: c.deaths,
             reseeds: self.reseeds - self.reseeds_at_last_window,
@@ -339,6 +427,15 @@ impl Stats {
             } else {
                 0.0
             },
+            level: cfg.level,
+            mean_sensor_neurons: sensors as f32 / n,
+            mean_retina_pixels: pixels_read as f32 / n,
+            body_sensor_share: share(body as u64, sensors as u64).unwrap_or(0.0),
+            red_share: channel[0] as f32 / retina,
+            green_share: channel[1] as f32 / retina,
+            blue_share: channel[2] as f32 / retina,
+            centre_share: centre as f32 / retina,
+            inhibitory_sensor_share: share(inhib_sensors as u64, sensors as u64).unwrap_or(0.0),
         };
         self.reseeds_at_last_window = self.reseeds;
         w

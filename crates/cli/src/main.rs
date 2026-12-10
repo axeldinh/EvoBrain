@@ -1,6 +1,7 @@
 //! Headless runner for long evolutions.
 //!
-//! evobrain run   [--preset forage|learn] [--seed N] [--ticks N] [--every N]
+//! evobrain run   [--preset level1..level4|forage|learn] [--level N] [--seed N]
+//!                [--ticks N] [--every N]
 //!                [--csv log.csv] [--save world.json] [--load world.json]
 //!                [--config cfg.json]
 //! evobrain config [--preset NAME]      print a config file to edit
@@ -31,7 +32,7 @@ fn main() {
         _ => {
             eprintln!(
                 "EvoBrain headless runner\n\n\
-                 evobrain run [--preset forage|learn] [--seed N] [--ticks N] [--every N]\n\
+                 evobrain run [--preset level1..level4|forage|learn] [--level N] [--seed N] [--ticks N] [--every N]\n\
                  \x20            [--csv log.csv] [--save world.json] [--load world.json] [--config cfg.json]\n\
                  evobrain config [--preset NAME]   print an editable config"
             );
@@ -72,6 +73,10 @@ fn run(args: &[String]) {
         };
         World::new(cfg, seed)
     };
+    // --level N switches the environment (also on a loaded world).
+    if let Some(l) = arg(args, "--level") {
+        world.set_level(l.parse().unwrap_or_else(|_| die("bad level")));
+    }
 
     let mut csv = arg(args, "--csv").map(|p| {
         let mut f = fs::File::create(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
@@ -81,11 +86,13 @@ fn run(args: &[String]) {
     let save = arg(args, "--save");
 
     println!(
-        "{:>9} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6} {:>7} {:>6} {:>6} {:>6} {:>8}",
+        "{:>3} {:>9} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6} {:>7} {:>6} {:>5} {:>5} {:>6} {:>6} {:>8}",
+        "lvl",
         "tick",
         "pop",
         "acc",
         "blind",
+        "sel",
         "novic",
         "exper",
         "bred",
@@ -93,6 +100,8 @@ fn run(args: &[String]) {
         "gen",
         "neurons",
         "syn",
+        "sens",
+        "pix",
         "brain%",
         "reseed",
         "ticks/s"
@@ -108,11 +117,13 @@ fn run(args: &[String]) {
             last = Instant::now();
             let opt = |v: Option<f32>| v.map(|x| format!("{x:.2}")).unwrap_or("-".into());
             println!(
-                "{:>9} {:>5} {:>5.2} {:>5.2} {:>5} {:>5} {:>5} {:>4} {:>6.1} {:>7.1} {:>6.1} {:>6.0} {:>6} {:>8.0}",
+                "{:>3} {:>9} {:>5} {:>5.2} {:>5.2} {:>5} {:>5} {:>5} {:>5} {:>4} {:>6.1} {:>7.1} {:>6.1} {:>5.1} {:>5.1} {:>6.0} {:>6} {:>8.0}",
+                w.level,
                 w.tick,
                 w.population,
                 w.accuracy,
                 w.edible_share,
+                w.selectivity.map(|x| format!("{x:.1}")).unwrap_or("-".into()),
                 opt(w.accuracy_novice),
                 opt(w.accuracy_experienced),
                 opt(w.reproduced_share),
@@ -120,6 +131,8 @@ fn run(args: &[String]) {
                 w.mean_generation,
                 w.mean_neurons,
                 w.mean_synapses,
+                w.mean_sensor_neurons,
+                w.mean_retina_pixels,
                 w.brain_energy_share * 100.0,
                 w.reseeds,
                 tps
