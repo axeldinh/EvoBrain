@@ -357,10 +357,11 @@ same greys in equal shares (one-pixel cue 0). Lineage B: ×3.1–×6.2 (17),
 ×3.8–×5.8 (18), ×2.8–×3.8 (19), ×2.7–×3.7 (20), 185–205 neurons, all 12
 pixels. Frozen probes at 20: ×3.3 as is, ×0.80–×1.01 with identical
 kinds, ×0.24 with the patterns swapped: the arrangement drives the
-choice. Open: neighbouring-pixel comparison or fixation plus the middle
-pixel (active vision). Receptive-field stats still show few hidden
-neurons fed by the eye, so it is probably sheets wired to the wheels
-plus steering.
+choice. Eye patches (`blind_pixels`) answer how: without the middle 2
+of 12 pixels ×2.8; with only those 2, chance; either half covered, ×1.5.
+They compare pixels across the eye, not fixate and check the middle.
+Receptive-field stats still show few hidden neurons fed by the eye: the
+comparison seems to happen in sheets wired to the wheels.
 
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.

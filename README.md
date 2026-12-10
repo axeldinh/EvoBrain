@@ -236,9 +236,12 @@ colours swapping every 2500 ticks).
   reading all 12 pixels. Probes on the frozen level-20 population: ×3.3 as
   is, ×0.80–×1.01 when both kinds are made identical, and **×0.24 when the
   two patterns are swapped** (they then pick the poison). No single pixel
-  tells the kinds apart, so they read the arrangement of greys. How is
-  open: comparing neighbouring pixels, or steering straight at an item
-  and checking its middle pixel (looking with the body).
+  tells the kinds apart, so they read the arrangement of greys. Eye
+  patches (`blind_pixels`) show how: covering the middle 2 of 12 pixels
+  barely matters (×2.8), seeing only those 2 gives chance (×0.83),
+  covering either half of the eye leaves ×1.5, covering all gives chance.
+  The skill is spread across the eye: they compare pixels with each other,
+  not just aim at an item and check its middle.
 
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
@@ -297,6 +300,8 @@ cargo run --release -p evobrain-cli -- bench --drive 0  # brain speed, new vs ol
 # What does a saved population rely on? Freeze it and change the world:
 cargo run --release -p evobrain-cli -- probe --load world.json --level 14 \
     --set 'colour_a=[0.19,0.19,0.19]' --ticks 6000
+# … or cover part of the eye (pixels 0 = far left):
+cargo run --release -p evobrain-cli -- probe --load world.json --set 'blind_pixels=[5,6]'
 ```
 
 ## Releases

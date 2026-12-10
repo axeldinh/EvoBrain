@@ -630,6 +630,12 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
     s[1] = a.taste[0];
     s[2] = a.taste[1];
     render_retina(a.x, a.y, a.heading, scene, cfg, &mut s[N_BODY..]);
+    for &p in &cfg.blind_pixels {
+        let i = N_BODY + p as usize * 3;
+        if let Some(px) = s.get_mut(i..i + 3) {
+            px.copy_from_slice(&cfg.background);
+        }
+    }
     if cfg.greyscale {
         // One brightness per pixel (and one noise draw), on all channels.
         for p in s[N_BODY..].chunks_exact_mut(3) {
@@ -994,6 +1000,22 @@ mod tests {
         let food = look(&cfg, vec![item(110.0, 100.0, 0)], vec![]);
         let poison = look(&cfg, vec![item(110.0, 100.0, 1)], vec![]);
         assert!(food[mid] > food[edge] && poison[mid] < poison[edge]);
+    }
+
+    #[test]
+    fn blind_pixels_see_only_the_background() {
+        let mut cfg = Config::at_level(20);
+        cfg.retina_noise = 0.0;
+        let mid = cfg.retina_pixels / 2;
+        cfg.blind_pixels = vec![mid as u16 - 1, mid as u16];
+        let s = look(&cfg, vec![item(110.0, 100.0, 1)], vec![]);
+        for p in [mid - 1, mid] {
+            assert_eq!(s[N_BODY + p * 3], 0.5, "pixel {p} should be blind");
+        }
+        assert!(
+            (s[N_BODY + (mid - 3) * 3] - 0.5).abs() > 0.1,
+            "a seeing pixel"
+        );
     }
 
     #[test]
