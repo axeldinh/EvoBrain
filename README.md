@@ -123,6 +123,13 @@ colours swapping every 2500 ticks).
   900k ticks. Letting sensors evolve to be inhibitory (direct "red minus
   green") helped a little. These are the levels to leave running for long.
 
+- **Grey levels** (greyscale eyes, 600k ticks per step): level 7 from
+  scratch found a lineage in 2 of 3 seeds (selectivity ×3.1–×5.8); a
+  level-1 lineage moved to level 7 kept going (×4.3–×7.6), then level 8
+  (×3.0–×5.2). Level 9 (same grey, poison with a dark core) stays at
+  ×1.3–×2.0, like the colour patterns of level 4: telling shapes apart is
+  the next problem (see the roadmap).
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
