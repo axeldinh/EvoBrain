@@ -240,6 +240,25 @@ colours swapping every 2500 ticks).
   open: comparing neighbouring pixels, or steering straight at an item
   and checking its middle pixel (looking with the body).
 
+- **First look through a camera** (`evobrain watch`): the level-20
+  brain watching synthetic frames (a grey wall, one object moving left
+  and right) through its camera eye. On the food pattern (dark–bright–dark)
+  its gaze follows the object (mean distance 0.07 of the frame width,
+  always in view) and zooms in (crop width 0.65); on the poison pattern
+  (bright–dark–bright) it stays away (0.20) and zoomed out (0.80). The
+  arena's approach-and-avoid carries over to images it never saw.
+
+## The camera eye
+
+`evobrain_core::camera` lets any saved brain look at real images with the
+body it evolved: its eye reads a crop of the frame (the gaze) as one
+horizontal band, split into as many pixels as in the arena. Turning pans
+the gaze; driving faster than a quarter of full speed zooms in, slower
+zooms out. Body senses are neutral (half hungry, no taste) and dopamine
+only comes from outside. Light adaptation (on by default) shows each pixel
+relative to the band's mean, around the arena ground's grey, so a dark
+room and a bright one look alike.
+
 ## What we measure
 Every 500 ticks the simulation records a row of stats (shown as graphs in the
 viewer, columns in the CLI and in the `--csv` log). Measuring never changes
@@ -294,6 +313,11 @@ cargo run --release -p evobrain-cli -- run --preset level1 --ticks 2000000 \
     --csv log.csv --save world.json                 # long headless run
 cargo run --release -p evobrain-cli -- run --load world.json --level 2   # resume, harder
 cargo run --release -p evobrain-cli -- bench --drive 0  # brain speed, new vs old update
+# A saved brain watches a folder of images (PNG/JPEG) through its camera
+# eye: speed, spikes per frame, sensor spikes per pixel, a CSV per frame
+# and a strip image (what the eye saw | where the gaze was):
+cargo run --release -p evobrain-cli -- watch --load world.json --images frames/ \
+    --csv watch.csv --strip strip.png
 # What does a saved population rely on? Freeze it and change the world:
 cargo run --release -p evobrain-cli -- probe --load world.json --level 14 \
     --set 'colour_a=[0.19,0.19,0.19]' --ticks 6000

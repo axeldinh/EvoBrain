@@ -362,6 +362,13 @@ pixel (active vision). Receptive-field stats still show few hidden
 neurons fed by the eye, so it is probably sheets wired to the wheels
 plus steering.
 
+**M4, part 1 (Dec 2026).** `camera` module (gaze = crop; turning pans,
+driving zooms; light adaptation) and `evobrain watch` (image folders;
+fps, spikes per frame, sensor spikes per pixel, CSV, strip image). About
+19,000 frames/s for a 181-neuron brain at 4 ticks per frame. The level-20
+brain tracks a food-pattern object on synthetic frames (gaze 0.07 from it,
+zoom 0.65) and keeps away from a poison-pattern one (0.20, zoom 0.80).
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 
