@@ -53,6 +53,48 @@ fn draw_item(x: f32, y: f32, r: f32, c: Color, core: Option<(f32, Color)>) {
     }
 }
 
+thread_local! {
+    /// Photos as textures, by name (made once).
+    static PHOTO_TEX: RefCell<HashMap<String, Texture2D>> = RefCell::new(HashMap::new());
+}
+
+/// The photo items of `kind` show (levels 21+, or your own), as a texture.
+fn photo_texture(cfg: &Config, kind: u8) -> Option<Texture2D> {
+    let name = if kind == 0 {
+        cfg.photo_a.as_deref()?
+    } else {
+        cfg.photo_b.as_deref()?
+    };
+    let p = cfg.photo(name)?;
+    PHOTO_TEX.with(|m| {
+        let mut m = m.borrow_mut();
+        let t = m.entry(name.to_string()).or_insert_with(|| {
+            let rgba: Vec<u8> = p.luma.iter().flat_map(|&g| [g, g, g, 255]).collect();
+            let t = Texture2D::from_rgba8(p.width, p.height, &rgba);
+            t.set_filter(FilterMode::Linear);
+            t
+        });
+        Some(t.clone())
+    })
+}
+
+/// An item: its photo if its kind has one, else a disc (with its middle).
+fn draw_food(x: f32, y: f32, r: f32, c: Color, cfg: &Config, kind: u8, core: Option<(f32, Color)>) {
+    match photo_texture(cfg, kind) {
+        Some(t) => draw_texture_ex(
+            &t,
+            x - r,
+            y - r,
+            WHITE,
+            DrawTextureParams {
+                dest_size: Some(vec2(2.0 * r, 2.0 * r)),
+                ..Default::default()
+            },
+        ),
+        None => draw_item(x, y, r, c, core),
+    }
+}
+
 fn item_core(cfg: &Config, f: &Food) -> Option<(f32, Color)> {
     core_colour(cfg, f).map(|c| (cfg.core_width, c3(c)))
 }
@@ -640,7 +682,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
         Tab::Eyes => vec![
             chart(
                 "Environment level",
-                "1–6 colours… · 7–8 grey · 9–16 spots: darker to same average, big to small · 17–20 inside out",
+                "1–6 colours… · 7–8 grey · 9–16 spots · 17–20 inside out · 21–23 photos",
                 Count,
                 vec![s("level", AMBER, |w| {
                     (w.level > 0).then_some(w.level as f32)
@@ -1368,7 +1410,7 @@ fn draw_scene_simple(w: &World, r: Rect, g: &Geo, sel: Option<(u64, u64)>) {
     for f in &w.food {
         let c = c3(food_colour(&w.cfg, f));
         let (x, y) = (ox + f.x * s, oy + f.y * s);
-        draw_item(x, y, fr, c, item_core(&w.cfg, f));
+        draw_food(x, y, fr * 1.2, c, &w.cfg, f.kind, item_core(&w.cfg, f));
         if f.kind != w.good_kind {
             draw_circle_lines(x, y, fr * 1.6, 1.0, alpha(RED, 0.6));
         }
@@ -1578,11 +1620,11 @@ fn draw_scene_showcase(w: &World, st: &ShowState, r: Rect, g: &Geo, sel: Option<
             let p = 0.5 + 0.5 * (time * 2.2 + ph).sin();
             draw_circle(x, y, fr * (3.0 + p), alpha(c, 0.05));
             draw_circle(x, y, fr * 2.0, alpha(c, 0.10 + 0.06 * p));
-            draw_item(x, y, fr * 1.1, c, banded);
+            draw_food(x, y, fr * 1.1, c, &w.cfg, f.kind, banded);
             draw_circle(x - fr * 0.3, y - fr * 0.3, fr * 0.35, alpha(WHITE, 0.7));
         } else {
             draw_poison_star(x, y, fr, time * 0.6 + ph, mix(c, rgb(0x000000), 0.15));
-            draw_item(x, y, fr * 0.8, c, banded);
+            draw_food(x, y, fr * 0.8, c, &w.cfg, f.kind, banded);
         }
     }
 
@@ -1755,11 +1797,13 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
         u * 1.3,
     );
     rrect(chip, chip.h / 2.0, alpha(PANEL, 0.85));
-    draw_item(
+    draw_food(
         chip.x + u * 0.6,
         chip.y + chip.h / 2.0,
         u * 0.3,
         edible,
+        &w.cfg,
+        good,
         edible_banded,
     );
     txt_c(

@@ -17,6 +17,9 @@
 //! `--save` writes a save file with the stats history, the same format as
 //! the app's `world.json`; `--load` reads both those and older bare worlds.
 //! `--set key=json` changes any config field, e.g. `--set retina_rows=3`.
+//! `--photo-a FILE`, `--photo-b FILE`, `--panorama FILE` (run): your own
+//! photos for kind A and B items (centre square, 32×32 greys) and a 360°
+//! background (centre band, 360×60), kept in the world's config.
 
 use evobrain_core::report;
 use evobrain_core::stats::Window;
@@ -132,6 +135,8 @@ fn run(args: &[String]) {
     }
     // --set key=json changes any config field (after --level).
     apply_sets(&mut world, args);
+    // --photo-a / --photo-b / --panorama FILE: your own photos.
+    load_photos(&mut world, args);
 
     let mut csv = arg(args, "--csv").map(|p| {
         let mut f = fs::File::create(&p).unwrap_or_else(|e| die(&format!("{p}: {e}")));
@@ -544,4 +549,47 @@ fn apply_sets(world: &mut World, args: &[String]) {
         }
     }
     world.cfg = serde_json::from_value(cfg).unwrap_or_else(|e| die(&format!("--set: {e}")));
+}
+
+/// `--photo-a FILE`, `--photo-b FILE`, `--panorama FILE`: load your own
+/// photos into the world's config (greyscale; items: the centre square at
+/// 32×32; panorama: a centre band 6 times wider than tall, at 360×60).
+fn load_photos(world: &mut World, args: &[String]) {
+    use evobrain_core::photo::Photo;
+    for (flag, pano) in [
+        ("--photo-a", false),
+        ("--photo-b", false),
+        ("--panorama", true),
+    ] {
+        let Some(path) = arg(args, flag) else {
+            continue;
+        };
+        let img = image::open(&path)
+            .unwrap_or_else(|e| die(&format!("{path}: {e}")))
+            .to_luma8();
+        let (w, h) = (img.width(), img.height());
+        let (cw, ch, tw, th) = if pano {
+            let ch = (w / 6).min(h).max(1);
+            (w, ch, 360, 60)
+        } else {
+            let s = w.min(h).max(1);
+            (s, s, 32, 32)
+        };
+        let crop = image::imageops::crop_imm(&img, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
+        let small = image::imageops::resize(&crop, tw, th, image::imageops::FilterType::Lanczos3);
+        let name = std::path::Path::new(&path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("photo")
+            .to_string();
+        let photo = Photo::new(&name, tw as usize, th as usize, small.into_raw());
+        world.cfg.custom_photos.retain(|p| p.name != name);
+        world.cfg.custom_photos.push(photo);
+        match flag {
+            "--photo-a" => world.cfg.photo_a = Some(name.clone()),
+            "--photo-b" => world.cfg.photo_b = Some(name.clone()),
+            _ => world.cfg.panorama = Some(name.clone()),
+        }
+        println!("{flag}: {path} → photo \"{name}\" ({tw}×{th})");
+    }
 }

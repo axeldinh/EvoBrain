@@ -50,6 +50,18 @@ pub struct Config {
     /// background. For probes: which part of the eye does a brain need?
     #[serde(default)]
     pub blind_pixels: Vec<u16>,
+    /// Photos (see `photo`): kind A and kind B items show these photos
+    /// (built-in names or custom photos) instead of their colours and spot.
+    #[serde(default)]
+    pub photo_a: Option<String>,
+    #[serde(default)]
+    pub photo_b: Option<String>,
+    /// A 360° photo all around instead of the plain background.
+    #[serde(default)]
+    pub panorama: Option<String>,
+    /// The world's own photos (e.g. added with `evobrain run --photo-a`).
+    #[serde(default)]
+    pub custom_photos: Vec<crate::photo::Photo>,
     /// Colour of empty space on the retina, and per-pixel noise on top.
     pub background: [f32; 3],
     /// Greyscale eyes: every pixel shows its brightness (luminance) on all
@@ -133,6 +145,10 @@ impl Default for Config {
             core_darkness: 0.25,
             core_a: None,
             blind_pixels: Vec::new(),
+            photo_a: None,
+            photo_b: None,
+            panorama: None,
+            custom_photos: Vec::new(),
             background: [0.05, 0.05, 0.08],
             greyscale: false,
             fade_to_background: false,
@@ -171,7 +187,7 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 20;
+pub const MAX_LEVEL: u8 = 23;
 
 /// First level of the greyscale path (towards camera images).
 pub const FIRST_GREY_LEVEL: u8 = 7;
@@ -222,9 +238,18 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
         ),
         18 => ("Dim rim", "The plain kind's rim dims"),
         19 => ("Dark rim", "Its rim darkens: nearly as dark as the spot"),
-        _ => (
+        20 => (
             "Inside out",
             "Same greys: one kind dark-bright-dark, the other bright-dark-bright",
+        ),
+        21 => ("Photos", "Real photos: a cat and a coffee cup"),
+        22 => (
+            "Same-grey photos",
+            "The cup with exactly the cat's greys: only the picture tells",
+        ),
+        _ => (
+            "Photos on bricks",
+            "Same-grey photos in front of a brick wall all around",
         ),
     }
 }
@@ -254,6 +279,9 @@ impl Config {
         self.core_width = d.core_width;
         self.core_darkness = d.core_darkness;
         self.core_a = d.core_a;
+        self.photo_a = d.photo_a.clone();
+        self.photo_b = d.photo_b.clone();
+        self.panorama = d.panorama.clone();
         self.item_radius = d.item_radius;
         self.retina_noise = d.retina_noise;
         self.rock_count = d.rock_count;
@@ -331,6 +359,10 @@ impl Config {
                 // Rim brightness that gives the spotted kind the plain kind's
                 // average grey.
                 let same_average = PLAIN / (1.0 - width * (1.0 - dark));
+                if level >= 21 {
+                    self.apply_photo_level(level);
+                    return;
+                }
                 if level >= 17 {
                     self.apply_inside_out_level(level);
                     return;
@@ -389,6 +421,37 @@ impl Config {
         self.core_width = 0.5;
         self.core_darkness = DARK;
         self.item_radius = 6.0;
+    }
+
+    /// Levels 21–23: real photos (see `photo`). Kind A is the cat, kind B
+    /// the cup: as it is (21), then with exactly the cat's greys (22), then
+    /// in front of a brick-wall panorama (23). Big still items, harsh poison
+    /// and cheap brains, as on the other shape levels.
+    fn apply_photo_level(&mut self, level: u8) {
+        self.shape_pressure();
+        self.item_radius = 6.0;
+        self.photo_a = Some("cat".into());
+        self.photo_b = Some(if level == 21 { "cup" } else { "cup_cat_greys" }.into());
+        self.panorama = (level >= 23).then(|| "bricks".into());
+        // Colours for drawing (the photos' mean greys).
+        for (kind, name) in [(0, self.photo_a.clone()), (1, self.photo_b.clone())] {
+            if let Some(p) = name.as_deref().and_then(|n| self.photo(n)) {
+                let m = p.disc_greys().2;
+                if kind == 0 {
+                    self.colour_a = [m; 3];
+                } else {
+                    self.colour_b = [m; 3];
+                }
+            }
+        }
+    }
+
+    /// A photo by name: the world's own first, then the built-in ones.
+    pub fn photo(&self, name: &str) -> Option<&crate::photo::Photo> {
+        self.custom_photos
+            .iter()
+            .find(|p| p.name == name)
+            .or_else(|| crate::photo::builtin(name))
     }
 
     pub fn at_level(level: u8) -> Self {
