@@ -63,6 +63,32 @@ pub struct Counters {
     pub still_good: u64,
     #[serde(default)]
     pub still_bad: u64,
+    /// Bites: count, bites at nothing in reach, IoU sum, columns bitten,
+    /// of the target, both, and outside it; energy from bites and from
+    /// touching (edible food).
+    #[serde(default)]
+    pub bites: u64,
+    #[serde(default)]
+    pub air_bites: u64,
+    #[serde(default)]
+    pub bite_iou_sum: f64,
+    #[serde(default)]
+    pub bite_cols: u64,
+    #[serde(default)]
+    pub bite_object_cols: u64,
+    #[serde(default)]
+    pub bite_inter_cols: u64,
+    #[serde(default)]
+    pub bite_outside_cols: u64,
+    #[serde(default)]
+    pub bite_energy: f64,
+    #[serde(default)]
+    pub contact_energy: f64,
+    /// Bites on edible items, and their IoU sum.
+    #[serde(default)]
+    pub good_bites: u64,
+    #[serde(default)]
+    pub good_bite_iou_sum: f64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -317,6 +343,50 @@ pub struct Window {
     #[serde(default)]
     pub rf_opponent_share: Option<f32>,
 
+    /// Energy per bitten column that is not the target (the world's lever).
+    #[serde(default)]
+    pub bite_cost: f32,
+
+    /// Share of the food's value given by touching (the world's lever).
+    #[serde(default)]
+    pub contact_share: f32,
+
+    /// Mouth neurons per agent.
+    #[serde(default)]
+    pub mean_mouth_neurons: f32,
+
+    /// Share of agents with a mouth sheet.
+    #[serde(default)]
+    pub mouth_share: f32,
+
+    /// Share of the energy from edible food that came by bites (the rest by touching).
+    #[serde(default)]
+    pub bite_energy_share: Option<f32>,
+
+    /// Share of bitten columns that were not the target (background bitten).
+    #[serde(default)]
+    pub bite_outside_share: Option<f32>,
+
+    /// Share of the target's columns that bites took (bitten area vs object area).
+    #[serde(default)]
+    pub bite_cover: Option<f32>,
+
+    /// Mean IoU of bites on edible items.
+    #[serde(default)]
+    pub good_bite_iou: Option<f32>,
+
+    /// Mean IoU of bites: bitten columns vs the target's columns (1 = a perfect outline).
+    #[serde(default)]
+    pub bite_iou: Option<f32>,
+
+    /// Share of bites with nothing in reach.
+    #[serde(default)]
+    pub air_bite_share: Option<f32>,
+
+    /// Bites at an item in reach, per agent per 1000 ticks.
+    #[serde(default)]
+    pub bites_per_agent: f32,
+
     /// Share of items that drift.
     #[serde(default)]
     pub moving_share: f32,
@@ -368,11 +438,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share,eye_items_checked,eye_items_drawn,decoy_accuracy,honest_accuracy,moving_accuracy,still_accuracy,pattern_swap,wobble_b,food_speed,moving_share";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share,eye_items_checked,eye_items_drawn,decoy_accuracy,honest_accuracy,moving_accuracy,still_accuracy,pattern_swap,wobble_b,food_speed,moving_share,bites_per_agent,air_bite_share,bite_iou,good_bite_iou,bite_cover,bite_outside_share,bite_energy_share,mouth_share,mean_mouth_neurons,contact_share,bite_cost";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2},{:.4},{:.4},{},{},{},{},{:.4},{:.4},{:.4},{:.4}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2},{:.4},{:.4},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.4}",
             self.tick,
             self.population,
             self.good_colour,
@@ -461,11 +531,46 @@ impl Window {
             self.wobble_b,
             self.food_speed,
             self.moving_share,
+            self.bites_per_agent,
+            csv_opt(self.air_bite_share),
+            csv_opt(self.bite_iou),
+            csv_opt(self.good_bite_iou),
+            csv_opt(self.bite_cover),
+            csv_opt(self.bite_outside_share),
+            csv_opt(self.bite_energy_share),
+            self.mouth_share,
+            self.mean_mouth_neurons,
+            self.contact_share,
+            self.bite_cost,
         )
     }
 }
 
 impl Stats {
+    /// Called for every bite at an item in reach.
+    pub fn record_bite(&mut self, b: &crate::world::Bite) {
+        let c = &mut self.window;
+        c.bites += 1;
+        c.bite_iou_sum += b.iou() as f64;
+        c.bite_cols += b.bitten as u64;
+        c.bite_object_cols += b.object as u64;
+        c.bite_inter_cols += b.inter as u64;
+        c.bite_outside_cols += b.outside as u64;
+        if b.good {
+            c.good_bites += 1;
+            c.good_bite_iou_sum += b.iou() as f64;
+            c.bite_energy += b.energy.max(0.0) as f64;
+        }
+    }
+
+    /// A bite at nothing within reach (`cols` columns bitten).
+    pub fn record_air_bite(&mut self, cols: u32) {
+        let c = &mut self.window;
+        c.air_bites += 1;
+        c.bite_cols += cols as u64;
+        c.bite_outside_cols += cols as u64;
+    }
+
     /// Called for every meal. `meals_before` = meals this agent had eaten
     /// before this one.
     pub fn record_meal(
@@ -820,6 +925,19 @@ impl Stats {
             wobble_b: cfg.wobble_b,
             food_speed: cfg.food_speed,
             moving_share: cfg.moving_share,
+            bites_per_agent: c.bites as f32 * per,
+            air_bite_share: share(c.air_bites, c.bites + c.air_bites),
+            bite_iou: (c.bites > 0).then(|| (c.bite_iou_sum / c.bites as f64) as f32),
+            good_bite_iou: (c.good_bites > 0)
+                .then(|| (c.good_bite_iou_sum / c.good_bites as f64) as f32),
+            bite_cover: share(c.bite_inter_cols, c.bite_object_cols),
+            bite_outside_share: share(c.bite_outside_cols, c.bite_cols),
+            bite_energy_share: (c.bite_energy + c.contact_energy > 0.0)
+                .then(|| (c.bite_energy / (c.bite_energy + c.contact_energy)) as f32),
+            mouth_share: mean(&|a| (!a.brain.mouth_neurons.is_empty()) as u8 as f32),
+            mean_mouth_neurons: mean(&|a| a.brain.mouth_neurons.len() as f32),
+            contact_share: cfg.contact_share,
+            bite_cost: cfg.bite_cost,
             synapse_updates_per_tick: upd_per_tick / n,
             synapse_update_share: if syn_total > 0.0 {
                 upd_per_tick / syn_total

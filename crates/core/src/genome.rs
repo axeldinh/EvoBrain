@@ -111,6 +111,12 @@ pub enum Role {
     Sheet(u8),
     Motor(u8),
     Hidden,
+    /// A mouth sheet: `count` neurons spread over the eye from `eye_from`
+    /// to `eye_to`, like a sensor sheet but as an output. Each neuron
+    /// stands for the eye column under it; when it is busy, a bite takes
+    /// that column (see `Config::bite_range`). Biting just the columns an
+    /// item fills = outlining it: segmentation through eating.
+    Mouth,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -162,6 +168,18 @@ impl NeuronType {
     pub fn is_sensor(&self) -> bool {
         matches!(self.role, Role::Sensor(_) | Role::Sheet(_))
     }
+}
+
+/// The eye column bitten by neuron `k` of a mouth sheet, and where the
+/// neuron sits on the brain sheet (next to the sensor sheets, in eye order,
+/// so short-reach rules from a sensor sheet reach the mouth neurons of the
+/// same columns).
+pub fn mouth_neuron(t: &NeuronType, k: usize, eye: Eye) -> (usize, (f32, f32)) {
+    let n = (t.count as usize).max(1);
+    let (a, b) = (t.eye_from.min(t.eye_to), t.eye_from.max(t.eye_to));
+    let u = a + (b - a) * (k as f32 + 0.5) / n as f32;
+    let col = ((u * eye.cols as f32) as usize).min(eye.cols - 1);
+    (col, (t.x, u.clamp(0.0, 1.0)))
 }
 
 /// The pixel and input read by neuron `k` of a sheet, and where it sits on
@@ -374,6 +392,26 @@ impl Genome {
         g
     }
 
+    /// A new mouth sheet of `count` neurons over a stretch of the eye
+    /// around its middle.
+    fn new_mouth(&mut self, count: u16, rng: &mut Rng) -> NeuronType {
+        let mut t = self.new_type(Role::Mouth, count, 1, rng);
+        let centre = rng.range(0.3, 0.7);
+        let half = rng.range(0.15, 0.5);
+        t.eye_from = clamp(centre - half, 0.0, 1.0);
+        t.eye_to = clamp(centre + half, 0.0, 1.0);
+        // Next to the sensor sheets (x = 0.03), in eye order: a short-reach
+        // rule wires each eye column to the mouth neuron of that column.
+        t.x = 0.1;
+        t.y = centre;
+        t
+    }
+
+    /// Mouth sheets in the genome.
+    pub fn mouths(&self) -> usize {
+        self.types.iter().filter(|t| t.role == Role::Mouth).count()
+    }
+
     /// A new sensor sheet of `count` columns on a random stretch of the eye.
     fn new_sheet(&mut self, count: u16, rng: &mut Rng) -> NeuronType {
         let mut t = self.new_type(Role::Sheet(rng.below(CHANNELS.len()) as u8), count, 1, rng);
@@ -400,6 +438,7 @@ impl Genome {
             }
             Role::Sheet(_) => (0.03, 0.5, 0.0),
             Role::Motor(_) => (rng.range(0.75, 1.0), rng.f32(), rng.range(0.02, 0.15)),
+            Role::Mouth => (0.1, 0.5, 0.0),
             Role::Hidden => (rng.range(0.25, 0.75), rng.f32(), rng.range(0.02, 0.15)),
         };
         NeuronType {
@@ -483,6 +522,58 @@ impl Genome {
         g
     }
 
+    /// [`Genome::mutated`] in a world where bites pay: mouth sheets can
+    /// also appear (with a wiring rule into them) or be lost.
+    pub fn mutated_with_mouths(
+        &self,
+        rng: &mut Rng,
+        max_neurons: usize,
+        px: usize,
+        mouths: bool,
+    ) -> Genome {
+        let mut g = self.mutated(rng, max_neurons, px);
+        if mouths {
+            if rng.chance(0.03) && g.mouths() == 0 && g.total_neurons() + 8 <= max_neurons {
+                g.add_mouth(rng);
+            }
+            let m: Vec<usize> = (0..g.types.len())
+                .filter(|&i| g.types[i].role == Role::Mouth)
+                .collect();
+            if !m.is_empty() && rng.chance(0.005) {
+                let id = g.types[m[rng.below(m.len())]].id;
+                g.types.retain(|t| t.id != id);
+                g.rules.retain(|r| r.from != id && r.to != id);
+            }
+        }
+        g
+    }
+
+    /// Add a small mouth sheet, fed by one rule from a random sender (a
+    /// sensor sheet if there is one: eye columns to mouth columns).
+    pub fn add_mouth(&mut self, rng: &mut Rng) {
+        let t = self.new_mouth(4 + rng.below(5) as u16, rng);
+        let to = t.id;
+        let senders: Vec<u32> = self
+            .types
+            .iter()
+            .filter(|t| matches!(t.role, Role::Sheet(_)))
+            .map(|t| t.id)
+            .collect();
+        self.types.push(t);
+        let from = if senders.is_empty() {
+            self.types[rng.below(self.types.len() - 1)].id
+        } else {
+            senders[rng.below(senders.len())]
+        };
+        self.rules.push(ConnRule {
+            from,
+            to,
+            prob: rng.range(0.3, 1.0),
+            weight: rng.range(0.3, 1.5),
+            radius: rng.range(0.05, 0.3),
+        });
+    }
+
     pub fn mutate(&mut self, rng: &mut Rng, max_neurons: usize, px: usize) {
         // The mutation rate itself evolves (log-normal step).
         self.mutation_rate = clamp(self.mutation_rate * (0.15 * rng.normal()).exp(), 0.01, 0.5);
@@ -545,11 +636,19 @@ impl Genome {
             // Hidden and sensor neurons may switch sign: an inhibitory
             // sensor lets one channel be compared with another directly
             // (red minus green, bright edges minus a dark centre).
-            if !matches!(t.role, Role::Motor(_)) && rng.chance(0.01) {
+            if !matches!(t.role, Role::Motor(_) | Role::Mouth) && rng.chance(0.01) {
                 t.excitatory = !t.excitatory;
             }
             // A sheet slides along the eye, widens or narrows, and rarely
             // switches channel.
+            if t.role == Role::Mouth && rng.chance(p) {
+                let centre = (t.eye_from + t.eye_to) / 2.0 + rng.normal() * s * 0.3;
+                let half = (t.eye_to - t.eye_from).abs() / 2.0;
+                let half = clamp(half * (rng.normal() * s * 2.0).exp(), 0.01, 0.5);
+                t.eye_from = clamp(centre - half, 0.0, 1.0);
+                t.eye_to = clamp(centre + half, 0.0, 1.0);
+                t.y = clamp(centre, 0.0, 1.0);
+            }
             if let Role::Sheet(c) = t.role {
                 if rng.chance(p) {
                     let centre = (t.eye_from + t.eye_to) / 2.0 + rng.normal() * s * 0.3;
@@ -598,7 +697,8 @@ impl Genome {
             if rng.chance(0.06) {
                 let c = self.types[i].count as i32;
                 // Sheets and tiled layers change resolution by a fraction.
-                let scaled = matches!(self.types[i].role, Role::Sheet(_)) || self.types[i].tiled;
+                let scaled = matches!(self.types[i].role, Role::Sheet(_) | Role::Mouth)
+                    || self.types[i].tiled;
                 let step = if scaled { 1 + c / 5 } else { 1 };
                 let delta: i32 = if rng.chance(0.5) {
                     step + rng.below(2) as i32

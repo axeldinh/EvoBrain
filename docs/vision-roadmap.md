@@ -433,6 +433,27 @@ discovered while brightness worked, the same trap as the photos. Next:
 make the sway pay before brightness fades (as decoys do for photos: some
 items with the wrong brightness), or start from a lineage that already
 compares pixels over time.
+**M6, first version (Dec 2026): bites, 1D.** Mouth sheet gene
+(`Role::Mouth`: a row of output neurons over a stretch of the eye, placed
+next to the sensor sheets in eye order); a busy mouth neuron bites its
+column; the target is the item filling the most middle-row columns within
+25 units. A bite takes IoU × what is left of the item (so sloppy bites
+need many tries) and costs per bitten column that is not the item.
+Levels 37–40 phase touching out (60%, 40%, 20%, 0%) on level 7's light
+food and dark poison; 41 is level 20's patterns, bites only. Mouths can
+appear by mutation where bites pay. A first try where any bite ate the
+whole item failed: sloppy bites destroyed food for little gain, and mouth
+neurons sat far from the sensor sheets on the brain sheet, so short-reach
+rules never wired them. Run (seed 1's level-7 lineage, 400k ticks per
+level, then 800k more at 40): mouths spread to every agent within 100k
+ticks at 37 (bites give 66% of the food energy while touching still gives
+60%); the lineage lives on bites alone at 40 (150–180 agents). IoU on
+edible items 0.18 → 0.35 (37) → 0.39 (40, plateau), all bites 0.22;
+share of the item taken per bite 0.32; 81% of bitten columns are
+background; half the bites hit nothing in reach; accuracy rises from 0.52
+(37, mouths bite anything) to 0.81 (40). Target (IoU ≥ 0.5) not met: the
+brains bite wide and often. Next: raise the background cost further
+(staged), and see whether hidden layers start to shape the bite.
 
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.

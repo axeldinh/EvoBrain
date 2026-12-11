@@ -12,7 +12,7 @@ use crate::stats::{Stats, Window};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Food {
     pub x: f32,
     pub y: f32,
@@ -30,6 +30,29 @@ pub struct Food {
     /// Does not drift (see `moving_share`).
     #[serde(default)]
     pub still: bool,
+    /// Share of the item not eaten yet (bites take part of it).
+    #[serde(default = "full")]
+    pub left: f32,
+}
+
+fn full() -> f32 {
+    1.0
+}
+
+impl Default for Food {
+    fn default() -> Food {
+        Food {
+            x: 0.0,
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            kind: 0,
+            shade: [0.0; 3],
+            decoy: false,
+            still: false,
+            left: 1.0,
+        }
+    }
 }
 
 /// Inedible clutter. Rocks do not move and cannot be eaten; they only get
@@ -192,7 +215,20 @@ pub struct Agent {
     pub eye_checked: u64,
     #[serde(default)]
     pub eye_drawn: u64,
+    /// What each column of the eye's middle row showed on the last tick:
+    /// (food index, distance) of the item filling most of it, if any.
+    #[serde(skip)]
+    pub seen: Vec<Option<(u32, f32)>>,
+    /// Ticks until the mouth can bite again.
+    #[serde(default)]
+    pub bite_wait: u8,
+    /// The last bite: (columns bitten, the target's columns), for the viewer.
+    #[serde(skip)]
+    pub last_bite: Option<(Vec<bool>, Vec<bool>)>,
 }
+
+/// Ticks between two bites of one mouth.
+pub const BITE_COOLDOWN: u8 = 10;
 
 /// Radians per tick a child turns while it looks around.
 pub const CHILDHOOD_SPIN: f32 = 0.03;
@@ -366,6 +402,7 @@ impl World {
             ],
             decoy: false,
             still: false,
+            left: 1.0,
         };
         Self::roll_traits(cfg, &mut f, rng);
         f
@@ -419,7 +456,11 @@ impl World {
 
     fn spawn_random(&mut self) {
         let mut arng = self.rng.fork();
-        let genome = Genome::random(&mut arng, self.cfg.retina_pixels);
+        let mut genome = Genome::random(&mut arng, self.cfg.retina_pixels);
+        // Where bites pay, half the founders start with a small mouth.
+        if self.cfg.bite_range > 0.0 && arng.chance(0.5) {
+            genome.add_mouth(&mut arng);
+        }
         let x = self.rng.range(0.0, self.cfg.width);
         let y = self.rng.range(0.0, self.cfg.height);
         let energy = self.cfg.start_energy;
@@ -434,9 +475,12 @@ impl World {
     fn spawn_copy(&mut self, i: usize) {
         let a = &mut self.agents[i];
         let mut crng = a.rng.fork();
-        let genome = a
-            .genome
-            .mutated(&mut crng, self.cfg.max_neurons, self.cfg.retina_pixels);
+        let genome = a.genome.mutated_with_mouths(
+            &mut crng,
+            self.cfg.max_neurons,
+            self.cfg.retina_pixels,
+            self.cfg.bite_range > 0.0,
+        );
         let (parent, generation, founder) = (a.id, a.generation + 1, a.founder);
         let x = self.rng.range(0.0, self.cfg.width);
         let y = self.rng.range(0.0, self.cfg.height);
@@ -494,6 +538,9 @@ impl World {
             last_sensors: Vec::new(),
             eye_checked: 0,
             eye_drawn: 0,
+            seen: Vec::new(),
+            bite_wait: 0,
+            last_bite: None,
         });
     }
 
@@ -597,9 +644,60 @@ impl World {
         );
         let mut eaten = vec![false; self.food.len()];
         let r2 = cfg.eat_radius * cfg.eat_radius;
+        let cols = cfg.eye().cols.min(MAX_RAYS / SUB_RAYS);
+        let mut mouth = Vec::new();
+        let mut left: Vec<f32> = self.food.iter().map(|f| f.left).collect();
         for a in self.agents.iter_mut() {
             if a.in_childhood() {
                 continue;
+            }
+            // Bites first: a mouth reaches further than a touch.
+            if cfg.bite_range > 0.0 && !a.brain.mouth_neurons.is_empty() {
+                if a.bite_wait > 0 {
+                    a.bite_wait -= 1;
+                } else {
+                    a.brain.mouth(cols, &mut mouth);
+                    if let Some(b) = bite(
+                        a,
+                        &mouth,
+                        &cfg,
+                        &self.food,
+                        &mut eaten,
+                        &mut left,
+                        self.good_kind,
+                    ) {
+                        let f = &self.food[b.item as usize];
+                        let (kind, decoy, moving) = (f.kind, f.decoy, f.vx != 0.0 || f.vy != 0.0);
+                        if b.inter > 0 {
+                            let good = kind == self.good_kind;
+                            self.stats.record_meal(
+                                good,
+                                a.ate_good + a.ate_bad,
+                                self.tick - self.stats.last_flip_tick,
+                                cfg.flip_period,
+                                a.speed,
+                                decoy,
+                                moving,
+                            );
+                            a.taste[kind as usize] = 1.0;
+                            if good {
+                                a.ate_good += 1;
+                                self.stats.window.ate_good += 1;
+                            } else {
+                                a.ate_bad += 1;
+                                self.stats.window.ate_bad += 1;
+                            }
+                        }
+                        self.stats.record_bite(&b);
+                    } else if a.bite_wait == BITE_COOLDOWN {
+                        // A bite at nothing within reach.
+                        self.stats.record_air_bite(
+                            a.last_bite
+                                .as_ref()
+                                .map_or(0, |(m, _)| m.iter().filter(|x| **x).count() as u32),
+                        );
+                    }
+                }
             }
             let mut hit: Option<u32> = None;
             grid.around(a.x, a.y, cfg.eat_radius, |i| {
@@ -628,18 +726,26 @@ impl World {
                     moving,
                 );
                 a.taste[kind as usize] = 1.0;
+                // Touching gives `contact_share` of the value (all of it
+                // unless bites are being phased in).
+                let k = cfg.contact_share * left[i as usize];
+                self.stats.window.contact_energy +=
+                    (k * cfg.food_energy) as f64 * good as u8 as f64;
                 if good {
-                    a.energy = (a.energy + cfg.food_energy).min(cfg.max_energy);
-                    a.pending_reward += 1.0; // hand-wired dopamine: "that was good"
+                    a.energy = (a.energy + k * cfg.food_energy).min(cfg.max_energy);
+                    a.pending_reward += k; // hand-wired dopamine: "that was good"
                     a.ate_good += 1;
                     self.stats.window.ate_good += 1;
                 } else {
-                    a.energy += cfg.poison_energy;
-                    a.pending_reward -= 1.0; // "that was bad"
+                    a.energy += k * cfg.poison_energy;
+                    a.pending_reward -= k; // "that was bad"
                     a.ate_bad += 1;
                     self.stats.window.ate_bad += 1;
                 }
             }
+        }
+        for (f, l) in self.food.iter_mut().zip(&left) {
+            f.left = *l;
         }
         if eaten.iter().any(|e| *e) {
             let mut i = 0;
@@ -696,9 +802,12 @@ impl World {
                 a.energy -= child_energy;
                 a.children += 1;
                 let mut crng = a.rng.fork();
-                let genome = a
-                    .genome
-                    .mutated(&mut crng, cfg.max_neurons, cfg.retina_pixels);
+                let genome = a.genome.mutated_with_mouths(
+                    &mut crng,
+                    cfg.max_neurons,
+                    cfg.retina_pixels,
+                    cfg.bite_range > 0.0,
+                );
                 let ang = crng.range(0.0, TAU);
                 let x = (a.x + ang.cos() * 8.0).rem_euclid(cfg.width);
                 let y = (a.y + ang.sin() * 8.0).rem_euclid(cfg.height);
@@ -781,7 +890,16 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
     s[0] = (1.0 - a.energy / cfg.max_energy).clamp(0.0, 1.0);
     s[1] = a.taste[0];
     s[2] = a.taste[1];
-    let (checked, drawn) = render_retina(a.x, a.y, a.heading, scene, cfg, eye, &mut s[N_BODY..]);
+    let (checked, drawn) = render_retina(
+        a.x,
+        a.y,
+        a.heading,
+        scene,
+        cfg,
+        eye,
+        &mut s[N_BODY..],
+        &mut a.seen,
+    );
     a.eye_checked += checked as u64;
     a.eye_drawn += drawn as u64;
     for &p in &cfg.blind_pixels {
@@ -804,6 +922,129 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
             *v = (*v + cfg.retina_noise * a.rng.normal()).clamp(0.0, 1.0);
         }
     }
+}
+
+/// One bite: the target item and how well the bite fitted it.
+pub struct Bite {
+    pub item: u32,
+    pub good: bool,
+    /// Columns bitten, the item's columns, both, and bitten columns that
+    /// were not the item (background or other things).
+    pub bitten: u32,
+    pub object: u32,
+    pub inter: u32,
+    pub outside: u32,
+    /// Energy gained (or lost) from the item, and paid for the outside.
+    pub energy: f32,
+    pub cost: f32,
+}
+
+impl Bite {
+    pub fn iou(&self) -> f32 {
+        let union = self.bitten + self.object - self.inter;
+        if union == 0 {
+            0.0
+        } else {
+            self.inter as f32 / union as f32
+        }
+    }
+}
+
+/// A mouth's bite, if its activity (`mouth`, per eye column) crosses the
+/// threshold anywhere. The target is the food item that fills the most
+/// columns of the middle row within `bite_range` (nearest first on ties).
+/// Takes IoU × what is left of the item (food or poison energy in
+/// proportion), and costs `bite_cost` per bitten column that is not the
+/// item; the item is gone once less than 5% is left. Returns `None` for no bite or a bite at nothing in reach
+/// (`a.bite_wait` tells which: a bite resets it).
+fn bite(
+    a: &mut Agent,
+    mouth: &[f32],
+    cfg: &Config,
+    food: &[Food],
+    eaten: &mut [bool],
+    left: &mut [f32],
+    good_kind: u8,
+) -> Option<Bite> {
+    let bitten: Vec<bool> = mouth.iter().map(|m| *m > cfg.bite_threshold).collect();
+    let nb = bitten.iter().filter(|b| **b).count() as u32;
+    if nb == 0 {
+        return None;
+    }
+    a.bite_wait = BITE_COOLDOWN;
+    // Target: most columns within reach, then nearest.
+    let mut best: Option<(u32, u32, f32)> = None; // (item, columns, distance)
+    for s in &a.seen {
+        let Some((id, d)) = *s else { continue };
+        if d > cfg.bite_range || eaten[id as usize] {
+            continue;
+        }
+        let n = a
+            .seen
+            .iter()
+            .filter(|x| matches!(x, Some((j, _)) if *j == id))
+            .count() as u32;
+        let better = match best {
+            None => true,
+            Some((_, bn, bd)) => n > bn || (n == bn && d < bd),
+        };
+        if better {
+            best = Some((id, n, d));
+        }
+    }
+    let object: Vec<bool> = match best {
+        Some((id, _, _)) => a
+            .seen
+            .iter()
+            .map(|x| matches!(x, Some((j, _)) if *j == id))
+            .collect(),
+        None => vec![false; bitten.len()],
+    };
+    a.last_bite = Some((bitten.clone(), object.clone()));
+    let Some((item, _, _)) = best else {
+        // Nothing in reach: every bitten column is wasted.
+        a.energy -= nb as f32 * cfg.bite_cost;
+        return None;
+    };
+    let no = object.iter().filter(|o| **o).count() as u32;
+    let inter = bitten
+        .iter()
+        .zip(&object)
+        .filter(|(b, o)| **b && **o)
+        .count() as u32;
+    let outside = nb - inter;
+    let f = &food[item as usize];
+    let good = f.kind == good_kind;
+    let mut b = Bite {
+        item,
+        good,
+        bitten: nb,
+        object: no,
+        inter,
+        outside,
+        energy: 0.0,
+        cost: outside as f32 * cfg.bite_cost,
+    };
+    if inter > 0 {
+        // A bite takes IoU × what is left of the item (all of it for a
+        // perfect outline); sloppy bites need many tries, and the
+        // background they bite costs each time.
+        let had = left[item as usize];
+        let taken = b.iou() * had;
+        left[item as usize] = had - taken;
+        if had - taken < 0.05 {
+            eaten[item as usize] = true;
+        }
+        if good {
+            b.energy = cfg.food_energy * taken;
+            a.pending_reward += taken;
+        } else {
+            b.energy = cfg.poison_energy * taken;
+            a.pending_reward -= taken;
+        }
+    }
+    a.energy = (a.energy + b.energy - b.cost).min(cfg.max_energy);
+    Some(b)
 }
 
 /// Bounding box of the eye's view (a wedge of `half` each side of
@@ -859,8 +1100,9 @@ fn render_retina(
     cfg: &Config,
     eye: Eye,
     out: &mut [f32],
+    seen: &mut Vec<Option<(u32, f32)>>,
 ) -> (u32, u32) {
-    render_retina_scan(x, y, heading, scene, cfg, eye, out, false)
+    render_retina_scan(x, y, heading, scene, cfg, eye, out, seen, false)
 }
 
 /// [`render_retina`]; `scan_all` = check every item in range, without the
@@ -874,6 +1116,7 @@ fn render_retina_scan(
     cfg: &Config,
     eye: Eye,
     out: &mut [f32],
+    seen: &mut Vec<Option<(u32, f32)>>,
     scan_all: bool,
 ) -> (u32, u32) {
     let px = eye.cols.min(MAX_RAYS / SUB_RAYS);
@@ -893,6 +1136,8 @@ fn render_retina_scan(
     type Hit = (f32, f32, [f32; 3], Option<[f32; 3]>, Option<u8>, f32);
     let mut depth = [f32::INFINITY; MAX_RAYS];
     let mut hit: [Option<Hit>; MAX_RAYS] = [None; MAX_RAYS];
+    // Which food item each ray hit (u32::MAX = none or a rock).
+    let mut hit_id = [u32::MAX; MAX_RAYS];
     let photos: [Option<&Photo>; 2] = [
         cfg.photo_a.as_deref().and_then(|n| cfg.photo(n)),
         cfg.photo_b.as_deref().and_then(|n| cfg.photo(n)),
@@ -904,7 +1149,11 @@ fn render_retina_scan(
     // Ray k looks at angle half - (k + 0.5) * step: k = 0 is the far left.
     // `look` gives the item's colours; it is called only for items in view.
     let mut draw =
-        |ox: f32, oy: f32, r: f32, look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>)| {
+        |ox: f32,
+         oy: f32,
+         r: f32,
+         id: u32,
+         look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>)| {
             checked += 1;
             let dx = wrap_delta(ox - x, cfg.width);
             let dy = wrap_delta(oy - y, cfg.height);
@@ -947,6 +1196,7 @@ fn render_retina_scan(
                     continue;
                 }
                 depth[k] = d;
+                hit_id[k] = id;
                 let theta = half - (k as f32 + 0.5) * step;
                 hit[k] = Some(((theta - rel) / w, w, rim, spot, photo, bright));
             }
@@ -963,7 +1213,7 @@ fn render_retina_scan(
     scene.food_grid.in_box(bx0, by0, bx1, by1, |i| {
         let f = &scene.food[i as usize];
         let (fx, fy) = scene.food_pos[i as usize];
-        draw(fx, fy, cfg.item_radius, &|| {
+        draw(fx, fy, cfg.item_radius, i, &|| {
             (
                 food_colour(cfg, f),
                 core_colour(cfg, f),
@@ -973,10 +1223,18 @@ fn render_retina_scan(
     });
     scene.rock_grid.in_box(bx0, by0, bx1, by1, |i| {
         let r = &scene.rocks[i as usize];
-        draw(r.x, r.y, cfg.rock_radius, &|| {
+        draw(r.x, r.y, cfg.rock_radius, u32::MAX, &|| {
             (rock_colour(cfg, r), None, None)
         });
     });
+    // Middle row, per column: the food item on most of its rays.
+    seen.clear();
+    seen.extend((0..px).map(|p| {
+        let rays = p * SUB_RAYS..(p + 1) * SUB_RAYS;
+        let id = hit_id[p * SUB_RAYS + SUB_RAYS / 2];
+        let n = rays.clone().filter(|&k| hit_id[k] == id).count();
+        (id != u32::MAX && 2 * n >= SUB_RAYS).then(|| (id, depth[p * SUB_RAYS + SUB_RAYS / 2]))
+    }));
     let pix_angle = 2.0 * half / px as f32;
     let cw2 = cfg.core_width * cfg.core_width;
     let fade = |g: f32, bright: f32| -> [f32; 3] {
@@ -1120,8 +1378,28 @@ mod tests {
                     );
                     let mut a = vec![0.0; eye.pixels() * 3];
                     let mut b = a.clone();
-                    let (ca, da) = render_retina_scan(x, y, h, &scene, &cfg, eye, &mut a, false);
-                    let (cb, db) = render_retina_scan(x, y, h, &scene, &cfg, eye, &mut b, true);
+                    let (ca, da) = render_retina_scan(
+                        x,
+                        y,
+                        h,
+                        &scene,
+                        &cfg,
+                        eye,
+                        &mut a,
+                        &mut Vec::new(),
+                        false,
+                    );
+                    let (cb, db) = render_retina_scan(
+                        x,
+                        y,
+                        h,
+                        &scene,
+                        &cfg,
+                        eye,
+                        &mut b,
+                        &mut Vec::new(),
+                        true,
+                    );
                     assert_eq!(a, b, "level {level}, half {half}");
                     assert!(ca <= cb && da <= db);
                     fewer += (ca < cb) as u32;
@@ -1198,6 +1476,9 @@ mod tests {
             last_sensors: Vec::new(),
             eye_checked: 0,
             eye_drawn: 0,
+            seen: Vec::new(),
+            bite_wait: 0,
+            last_bite: None,
         }
     }
 
@@ -1490,6 +1771,67 @@ mod tests {
         let w32 = World::new(Config::at_level(32), 4);
         let still = w32.food.iter().filter(|f| f.still).count() as f32 / w32.food.len() as f32;
         assert!((0.35..0.65).contains(&still), "{still}");
+    }
+
+    #[test]
+    fn a_bite_that_outlines_the_item_pays_most() {
+        let mut cfg = Config::at_level(40);
+        cfg.retina_noise = 0.0;
+        let food = vec![item(115.0, 100.0, 0)];
+        let fg = FoodGrid::build(
+            food.iter().map(|f| (f.x, f.y)),
+            cfg.width,
+            cfg.height,
+            cfg.eye_range,
+        );
+        let rg = FoodGrid::build(std::iter::empty(), cfg.width, cfg.height, cfg.eye_range);
+        let pos: Vec<(f32, f32)> = food.iter().map(|f| (f.x, f.y)).collect();
+        let scene = Scene {
+            food_pos: &pos,
+            food: &food,
+            rocks: &[],
+            food_grid: &fg,
+            rock_grid: &rg,
+        };
+        let mut a = test_agent(&cfg);
+        sense(&mut a, &scene, &cfg);
+        let object: Vec<bool> = a.seen.iter().map(|s| s.is_some()).collect();
+        let n = object.iter().filter(|o| **o).count();
+        assert!(
+            n >= 3 && n < object.len(),
+            "the item fills some columns: {object:?}"
+        );
+        let try_bite = |mouth: Vec<f32>, cfg: &Config| -> Option<Bite> {
+            let mut b = a.clone();
+            b.energy = 100.0;
+            let mut eaten = vec![false; food.len()];
+            let mut left = vec![1.0; food.len()];
+            bite(&mut b, &mouth, cfg, &food, &mut eaten, &mut left, 0).map(|x| {
+                assert!(eaten[0] == (x.iou() > 0.95));
+                assert!((left[0] - (1.0 - x.iou())).abs() < 1e-6);
+                x
+            })
+        };
+        let on = |cols: &dyn Fn(usize) -> bool| -> Vec<f32> {
+            (0..object.len())
+                .map(|c| if cols(c) { 0.3 } else { 0.0 })
+                .collect()
+        };
+        // Exactly the item: IoU 1, full value, no cost.
+        let exact = try_bite(on(&|c| object[c]), &cfg).unwrap();
+        assert_eq!(exact.iou(), 1.0);
+        assert_eq!((exact.energy, exact.cost), (cfg.food_energy, 0.0));
+        // Everything: lower IoU, and the background costs.
+        let all = try_bite(on(&|_| true), &cfg).unwrap();
+        assert!(all.iou() < 0.9 && all.cost > 0.0 && all.energy < exact.energy);
+        // Only background: nothing eaten, nothing gained.
+        let miss = try_bite(on(&|c| !object[c]), &cfg).unwrap();
+        assert_eq!((miss.inter, miss.energy), (0, 0.0));
+        // A quiet mouth does not bite.
+        assert!(try_bite(on(&|_| false), &cfg).is_none());
+        // Too far: a bite at nothing.
+        cfg.bite_range = 5.0;
+        assert!(try_bite(on(&|c| object[c]), &cfg).is_none());
     }
 
     #[test]

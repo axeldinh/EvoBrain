@@ -1,6 +1,6 @@
 //! Headless runner for long evolutions.
 //!
-//! evobrain run   [--preset level1..level36|forage|learn] [--level N] [--seed N]
+//! evobrain run   [--preset level1..level41|forage|learn] [--level N] [--seed N]
 //!                [--ticks N] [--every N]
 //!                [--csv log.csv] [--save world.json] [--load world.json]
 //!                [--config cfg.json] [--set key=json]...
@@ -52,7 +52,7 @@ fn main() {
         _ => {
             eprintln!(
                 "EvoBrain headless runner\n\n\
-                 evobrain run [--preset level1..level36|forage|learn] [--level N] [--seed N] [--ticks N] [--every N] [--set key=json]...\n\
+                 evobrain run [--preset level1..level41|forage|learn] [--level N] [--seed N] [--ticks N] [--every N] [--set key=json]...\n\
                  \x20            [--csv log.csv] [--save world.json] [--load world.json] [--config cfg.json]\n\
                  evobrain config [--preset NAME]   print an editable config\n\
                  evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense synapse updates\n\
