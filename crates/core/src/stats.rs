@@ -298,6 +298,14 @@ pub struct Window {
     /// (light-minus-dark detectors, like centre-surround).
     #[serde(default)]
     pub rf_opponent_share: Option<f32>,
+
+    /// Items the eye draws per agent per tick (in view and nearest on some ray).
+    #[serde(default)]
+    pub eye_items_drawn: f32,
+
+    /// Items the eye checks per agent per tick (those near its view).
+    #[serde(default)]
+    pub eye_items_checked: f32,
 }
 
 fn share(num: u64, den: u64) -> Option<f32> {
@@ -309,11 +317,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share,eye_items_checked,eye_items_drawn";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2},{:.4},{:.4}",
             self.tick,
             self.population,
             self.good_colour,
@@ -392,6 +400,8 @@ impl Window {
             self.panorama as u8,
             self.reseed_copies,
             self.reseed_random_share,
+            self.eye_items_checked,
+            self.eye_items_drawn,
         )
     }
 }
@@ -727,6 +737,8 @@ impl Stats {
             rf_share: share(rf_n as u64, hidden_n as u64).unwrap_or(0.0),
             rf_width: (rf_n > 0).then(|| rf_width_sum / rf_n as f32),
             rf_opponent_share: share(rf_opp as u64, rf_n as u64),
+            eye_items_checked: mean(&|a| a.eye_checked as f32 / a.age.max(1) as f32),
+            eye_items_drawn: mean(&|a| a.eye_drawn as f32 / a.age.max(1) as f32),
             synapse_updates_per_tick: upd_per_tick / n,
             synapse_update_share: if syn_total > 0.0 {
                 upd_per_tick / syn_total

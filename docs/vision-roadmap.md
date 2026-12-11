@@ -397,6 +397,17 @@ fades (e.g. the pattern unreliable on a share of items), soften poison
 further around the cliff, or evolve on photos from scratch with
 Hebbian learning and childhood.
 
+**Speed, part 2 (Dec 2026).** Profiling real runs (not the 2k-neuron
+benchmark) showed the eye, not the brain, was most of the time: every item
+within range was coloured and measured (atan2, asin) whatever the heading.
+Now the eye scans only cells in a box around its view's wedge, culls items
+behind it with one dot product, and colours an item only if it is drawn.
+Same pictures (test `view_box_sees_the_same`) and the same history at a
+fixed seed; ×1.9 fewer instructions at levels 1 and 20 (3k ticks), ×2.0
+at level 1. The neuron loop is one pass over parallel arrays with
+table-based noise: `bench` lazy 11.2k → 13.8k ticks/s. New stats: *Eye
+work* (items checked and drawn per agent per tick).
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

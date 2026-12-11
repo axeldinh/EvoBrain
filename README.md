@@ -79,6 +79,11 @@ The genome does not list synapses. It holds rules for growing a brain:
   between two spikes is summed as it arrives). This gives the same weights
   as updating every synapse every tick, at a fraction of the cost:
   `evobrain bench` compares the two on a brain of about 2,300 neurons.
+  Neuron noise comes from a table (one random number per draw), and the
+  eye only looks at items near its field of view (a box around the view's
+  wedge, then a quick cull before the exact angles): in real runs the eye,
+  not the brain, was most of the work. Stats: *Eye work* (items checked
+  and drawn per agent per tick).
 
 ### Body and world
 - Eyes: a 1D colour retina, 12 pixels × (red, green, blue) over a 120°
