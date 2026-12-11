@@ -366,6 +366,14 @@ nothing is recorded or saved. `EVOBRAIN_FAKE_CAMERA=1` replaces the
 webcam with a synthetic one (an object sliding on a grey wall, switching
 between the two level-20 patterns every 5 s), on any platform.
 
+**Teaching live**: tap the object in the picture (or drag across it) to
+mark it and say "that one" (+ dopamine); Good and Bad still work. The
+brain keeps learning as it watches. The tab measures the session: taps,
+share of time the gaze is on the object, taps it took to *lock on* (gaze
+held on it for 3 s), and, for brains with a mouth, the IoU of what the
+mouth bites (pink, under the band) with the marked object. **Keep what it
+learned** gives the agent in the world the brain as the session left it.
+
 ![Camera tab](docs/camera-tab.png)
 
 - **Eye rows** (lineage B from level 20; 3 rows 800k ticks, then 5 and 9
