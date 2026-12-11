@@ -45,6 +45,29 @@ pub struct Rock {
 pub const SAVE_VERSION: u32 = 2;
 
 /// Colour of a food item as the eyes see it (before distance shading).
+/// Where the eyes see an item at `tick`: where it is, except that a
+/// wobbling kind-B item sways side to side across its course (see
+/// `Config::wobble_b`).
+pub fn seen_pos(cfg: &Config, f: &Food, tick: u64) -> (f32, f32) {
+    if cfg.wobble_b <= 0.0 || f.kind != 1 {
+        return (f.x, f.y);
+    }
+    let v = (f.vx * f.vx + f.vy * f.vy).sqrt();
+    // Across the course (any direction for a still item), own phase.
+    let (px, py) = if v > 1e-6 {
+        (-f.vy / v, f.vx / v)
+    } else {
+        (1.0, 0.0)
+    };
+    let phase = std::f32::consts::PI * (f.shade[2] + 1.0);
+    let k = cfg.wobble_b
+        * (std::f32::consts::TAU * tick as f32 / crate::config::WOBBLE_PERIOD + phase).sin();
+    (
+        (f.x + k * px).rem_euclid(cfg.width),
+        (f.y + k * py).rem_euclid(cfg.height),
+    )
+}
+
 /// The kind whose colours and spot an item wears (a decoy wears the
 /// other kind's).
 pub fn pattern_kind(f: &Food) -> u8 {
@@ -484,16 +507,6 @@ impl World {
             f.x = (f.x + f.vx).rem_euclid(cfg.width);
             f.y = (f.y + f.vy).rem_euclid(cfg.height);
         }
-        if cfg.wobble_b > 0.0 && cfg.food_speed > 0.0 {
-            for f in self.food.iter_mut().filter(|f| f.kind == 1 && !f.still) {
-                if self.rng.chance(cfg.wobble_b) {
-                    let s = (f.vx * f.vx + f.vy * f.vy).sqrt();
-                    let a = self.rng.range(0.0, TAU);
-                    f.vx = a.cos() * s;
-                    f.vy = a.sin() * s;
-                }
-            }
-        }
         if cfg.food_speed > 0.0 && self.tick % 97 == 0 {
             for f in self.food.iter_mut().filter(|f| !f.still) {
                 if self.rng.chance(0.1) {
@@ -512,12 +525,12 @@ impl World {
 
         // 2. Sense, think, move (in parallel; each agent owns its RNG).
         let cell = cfg.eye_range.max(cfg.eat_radius);
-        let grid = FoodGrid::build(
-            self.food.iter().map(|f| (f.x, f.y)),
-            cfg.width,
-            cfg.height,
-            cell,
-        );
+        let food_pos: Vec<(f32, f32)> = self
+            .food
+            .iter()
+            .map(|f| seen_pos(&cfg, f, self.tick))
+            .collect();
+        let grid = FoodGrid::build(food_pos.iter().copied(), cfg.width, cfg.height, cell);
         let rock_grid = FoodGrid::build(
             self.rocks.iter().map(|r| (r.x, r.y)),
             cfg.width,
@@ -525,6 +538,7 @@ impl World {
             cell,
         );
         let scene = Scene {
+            food_pos: &food_pos,
             food: &self.food,
             rocks: &self.rocks,
             food_grid: &grid,
@@ -741,6 +755,8 @@ impl World {
 
 /// What the eyes can see this tick.
 struct Scene<'a> {
+    /// Where the eyes see each food item this tick (see [`seen_pos`]).
+    food_pos: &'a [(f32, f32)],
     food: &'a [Food],
     rocks: &'a [Rock],
     food_grid: &'a FoodGrid,
@@ -946,7 +962,8 @@ fn render_retina_scan(
     };
     scene.food_grid.in_box(bx0, by0, bx1, by1, |i| {
         let f = &scene.food[i as usize];
-        draw(f.x, f.y, cfg.item_radius, &|| {
+        let (fx, fy) = scene.food_pos[i as usize];
+        draw(fx, fy, cfg.item_radius, &|| {
             (
                 food_colour(cfg, f),
                 core_colour(cfg, f),
@@ -1083,7 +1100,9 @@ mod tests {
                 cfg.height,
                 cell,
             );
+            let pos: Vec<(f32, f32)> = food.iter().map(|f| (f.x, f.y)).collect();
             let scene = Scene {
+                food_pos: &pos,
                 food: &food,
                 rocks: &rocks,
                 food_grid: &fg,
@@ -1196,7 +1215,9 @@ mod tests {
             cfg.height,
             cfg.eye_range,
         );
+        let pos: Vec<(f32, f32)> = food.iter().map(|f| (f.x, f.y)).collect();
         let scene = Scene {
+            food_pos: &pos,
             food: &food,
             rocks: &rocks,
             food_grid: &fg,
@@ -1435,35 +1456,37 @@ mod tests {
     }
 
     #[test]
-    fn poison_wobbles_food_glides() {
-        let mut cfg = Config::at_level(36);
-        cfg.initial_population = 0;
-        cfg.min_population = 0;
-        let mut w = World::new(cfg, 4);
+    fn poison_sways_food_glides() {
+        let cfg = Config::at_level(36);
+        let w = World::new(cfg.clone(), 4);
         assert!(w
             .food
             .iter()
             .all(|f| !f.still && (f.vx != 0.0 || f.vy != 0.0)));
-        let heading = |w: &World| -> Vec<(u8, f32)> {
-            w.food.iter().map(|f| (f.kind, f.vy.atan2(f.vx))).collect()
-        };
-        let mut turns = [0usize; 2];
-        for _ in 0..20 {
-            let before = heading(&w);
-            let n = w.food.len();
-            w.step();
-            // No eating (nobody alive), so items stay in place in the list.
-            assert_eq!(w.food.len().min(n), n.min(w.food.len()));
-            for ((k, a), (_, b)) in before.iter().zip(heading(&w)) {
-                if (a - b).abs() > 1e-4 && w.tick % 97 != 0 {
-                    turns[*k as usize] += 1;
-                }
+        for f in &w.food {
+            // Seen positions over one sway.
+            let offs: Vec<f32> = (0..12u64)
+                .map(|t| {
+                    let (x, y) = seen_pos(&cfg, f, t);
+                    let (dx, dy) = (
+                        wrap_delta(x - f.x, cfg.width),
+                        wrap_delta(y - f.y, cfg.height),
+                    );
+                    (dx * dx + dy * dy).sqrt()
+                })
+                .collect();
+            let most = offs.iter().cloned().fold(0.0, f32::max);
+            if f.kind == 1 {
+                assert!(
+                    most > 0.8 * cfg.wobble_b && most <= cfg.wobble_b + 1e-3,
+                    "{offs:?}"
+                );
+            } else {
+                assert_eq!(most, 0.0);
             }
         }
-        assert_eq!(turns[0], 0, "food keeps its course");
-        assert!(turns[1] > 10, "poison wobbles: {turns:?}");
         // Same grey at 36; half still at 32.
-        assert_eq!(w.cfg.colour_a, w.cfg.colour_b);
+        assert_eq!(cfg.colour_a, cfg.colour_b);
         let w32 = World::new(Config::at_level(32), 4);
         let still = w32.food.iter().filter(|f| f.still).count() as f32 / w32.food.len() as f32;
         assert!((0.35..0.65).contains(&still), "{still}");

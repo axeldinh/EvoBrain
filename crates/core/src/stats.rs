@@ -325,7 +325,7 @@ pub struct Window {
     #[serde(default)]
     pub food_speed: f32,
 
-    /// Chance per tick that a moving poison-kind item turns (the world's lever).
+    /// How far kind-B items are seen swaying (the world's lever).
     #[serde(default)]
     pub wobble_b: f32,
 

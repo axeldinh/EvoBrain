@@ -144,9 +144,9 @@ world behaves; they never tell an agent what to do.
 | 31 Photo takes over | 80% photo, half decoys | only the photo, clearer |
 | 32 On the move | level 20's items, half of them drifting | tracking a moving target |
 | 33 All moving | every item drifts | the same, all the time |
-| 34 Wobblers | plain items; the poison kind is a little darker and wobbles (often turns) | brightness, or motion |
+| 34 Wobblers | plain items; the poison kind is a little darker and sways side to side as it drifts | brightness, or motion |
 | 35 Faint wobblers | nearly the same grey | motion more than brightness |
-| 36 Only the wobble | the same grey: only how they move tells | comparing one tick with the next |
+| 36 Only the wobble | the same grey: only the sway tells | comparing one tick with the next |
 
 On levels 9–31 food stays still (time to look before eating), poison costs
 60 energy instead of 25, and neurons, synapses and spikes cost a quarter
@@ -164,9 +164,13 @@ Stats: accuracy on decoys vs honest items (above 50% on decoys = going by
 the photo).
 
 **Motion (32–36)**: items drift at 0.3 per tick; on 34–36 the poison kind
-*wobbles* (turns to a new heading with chance 0.15 per tick) while food
-glides straight. At 36 both look exactly the same. Stats: accuracy on
-moving vs still items, drift speed, wobble.
+is seen *swaying* side to side across its course (2.5 units, every 12
+ticks) while food glides straight. Only what the eyes see sways: both
+kinds travel the same paths. (A first version made poison really wobble,
+turning at random; blind agents then ate 3× more food than poison, just
+because a wanderer sweeps less ground than a glider and bumps into fewer
+agents.) At 36 both look exactly the same. Stats: accuracy on moving vs
+still items, drift speed, sway.
 
 Levels 7–26 start the path towards camera images
 ([docs/vision-roadmap.md](docs/vision-roadmap.md)). The eyes see in

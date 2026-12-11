@@ -68,9 +68,11 @@ pub struct Config {
     /// Share of items that drift (`food_speed`); the rest stay still.
     #[serde(default = "one_f32")]
     pub moving_share: f32,
-    /// Wobble: each tick, a moving kind-B item turns to a new random
-    /// heading with this chance (kind A keeps its course): the kinds can
-    /// differ in how they move, not only in how they look.
+    /// Wobble: kind-B items are seen swaying side to side across their
+    /// course by up to this much (world units, a period of
+    /// `WOBBLE_PERIOD` ticks); kind A glides straight. Only what the eyes
+    /// see sways: both kinds travel the same paths, so neither is easier
+    /// to bump into, and the kinds differ only in how they look moving.
     #[serde(default)]
     pub wobble_b: f32,
     /// A 360° photo all around instead of the plain background.
@@ -216,6 +218,9 @@ impl Default for Config {
 
 pub const MAX_LEVEL: u8 = 36;
 
+/// Ticks per sway of a wobbling item (see `Config::wobble_b`).
+pub const WOBBLE_PERIOD: f32 = 12.0;
+
 /// First level of the photo path, and of the motion path.
 pub const FIRST_PHOTO_LEVEL: u8 = 21;
 pub const FIRST_MOTION_LEVEL: u8 = 32;
@@ -315,11 +320,11 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
         33 => ("All moving", "Every item drifts"),
         34 => (
             "Wobblers",
-            "Plain items; the poison kind is a little darker and wobbles",
+            "Plain items; the poison kind is a little darker and sways",
         ),
         35 => (
             "Faint wobblers",
-            "Nearly the same grey: the wobble tells more than the grey",
+            "Nearly the same grey: the sway tells more than the grey",
         ),
         _ => (
             "Only the wobble",
@@ -565,8 +570,8 @@ impl Config {
     /// Levels 32–36: motion. 32–33: level 20's items drifting (half, then
     /// all): tracking a moving target before eating it. 34–36: plain items
     /// of nearly (34–35), then exactly (36) the same grey; the poison kind
-    /// wobbles (often turns to a new heading) while food glides in straight
-    /// lines. At 36 only motion tells them apart: a brain has to compare
+    /// sways side to side as it drifts (seen only: both kinds travel the
+    /// same straight paths) while food glides. At 36 only motion tells them apart: a brain has to compare
     /// what it sees from one tick to the next.
     fn apply_motion_level(&mut self, level: u8) {
         self.apply_inside_out_level(20);
@@ -585,7 +590,7 @@ impl Config {
             self.core_a = None;
             self.colour_a = [A; 3];
             self.colour_b = [b; 3];
-            self.wobble_b = 0.15;
+            self.wobble_b = 2.5;
         }
     }
 

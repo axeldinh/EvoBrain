@@ -15,7 +15,9 @@ use evobrain_core::config::{
 };
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
-use evobrain_core::world::{core_colour, food_colour, rock_colour, Agent, Food, SAVE_VERSION};
+use evobrain_core::world::{
+    core_colour, food_colour, rock_colour, seen_pos, Agent, Food, SAVE_VERSION,
+};
 use evobrain_core::{Config, SaveFile, World};
 use macroquad::prelude::*;
 use std::cell::RefCell;
@@ -787,11 +789,11 @@ fn charts(tab: Tab) -> Vec<Chart> {
             ),
             chart(
                 "Motion",
-                "How fast items drift; dashed: how often the poison kind wobbles (×10)",
+                "How fast items drift; dashed: how far kind B is seen swaying (÷10)",
                 Number,
                 vec![
                     s("speed", BLUE, |w| Some(w.food_speed)),
-                    dashed("wobble ×10", AMBER, |w| Some(10.0 * w.wobble_b)),
+                    dashed("sway ÷10", AMBER, |w| Some(0.1 * w.wobble_b)),
                 ],
             ),
             chart(
@@ -1456,7 +1458,8 @@ fn draw_scene_simple(w: &World, r: Rect, g: &Geo, sel: Option<(u64, u64)>) {
     }
     for f in &w.food {
         let c = c3(food_colour(&w.cfg, f));
-        let (x, y) = (ox + f.x * s, oy + f.y * s);
+        let (fx, fy) = seen_pos(&w.cfg, f, w.tick);
+        let (x, y) = (ox + fx * s, oy + fy * s);
         draw_food(x, y, fr * 1.2, c, &w.cfg, f.kind, item_core(&w.cfg, f));
         if f.kind != w.good_kind {
             draw_circle_lines(x, y, fr * 1.6, 1.0, alpha(RED, 0.6));
@@ -1661,7 +1664,8 @@ fn draw_scene_showcase(w: &World, st: &ShowState, r: Rect, g: &Geo, sel: Option<
     for (i, f) in w.food.iter().enumerate() {
         let c = c3(food_colour(&w.cfg, f));
         let banded = item_core(&w.cfg, f);
-        let (x, y) = (ox + f.x * s, oy + f.y * s);
+        let (fx, fy) = seen_pos(&w.cfg, f, w.tick);
+        let (x, y) = (ox + fx * s, oy + fy * s);
         let ph = i as f32 * 1.7;
         if f.kind == w.good_kind {
             let p = 0.5 + 0.5 * (time * 2.2 + ph).sin();
