@@ -118,6 +118,11 @@ pub struct Config {
     /// If the population drops below this, random newcomers are added
     /// (counted in stats as "reseeds"; a self-sustaining lineage needs none).
     pub min_population: usize,
+    /// Share of those newcomers that are fully random. The rest are mutated
+    /// copies of random survivors (any living agent, picked uniformly: no
+    /// score), so a refill keeps what the population has already found.
+    /// With nobody alive, newcomers are always random.
+    pub reseed_random_share: f32,
     /// Hard cap on neurons per brain.
     pub max_neurons: usize,
 
@@ -184,6 +189,7 @@ impl Default for Config {
             initial_population: 150,
             max_population: 400,
             min_population: 40,
+            reseed_random_share: 0.2,
             max_neurons: 400,
 
             structural_period: 50,

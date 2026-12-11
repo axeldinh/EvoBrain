@@ -161,8 +161,12 @@ pub fn build(world: &World, history: &[Window], source: &str, unix_secs: u64) ->
     );
     let _ = writeln!(
         s,
-        "- Edible kind now: {} · reseeds so far: {} · level changes: {}",
-        world.good_kind, world.stats.reseeds, world.stats.level_changes
+        "- Edible kind now: {} · reseeds so far: {} ({} copies of survivors, {:.0}% random setting) · level changes: {}",
+        world.good_kind,
+        world.stats.reseeds,
+        world.stats.reseed_copies,
+        world.cfg.reseed_random_share * 100.0,
+        world.stats.level_changes
     );
     if let Some(w) = history.last() {
         let _ = writeln!(
