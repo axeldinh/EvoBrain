@@ -455,6 +455,16 @@ background; half the bites hit nothing in reach; accuracy rises from 0.52
 brains bite wide and often. Next: raise the background cost further
 (staged), and see whether hidden layers start to shape the bite.
 
+**M9, first part (Dec 2026): teaching on the camera.** In the Camera
+tab the user taps the object (or drags across it) to mark it: a tap
+gives dopamine, and the brain keeps learning while it watches. Session
+stats: taps, share of time the gaze's centre is on the object, taps until
+lock-on (gaze held on it for 360 ticks, about 3 s), and for brains with a
+mouth, the IoU of the bitten columns with the marked object. *Keep what it
+learned* gives the world's agent the session's brain (continued
+learning). The mark is a fixed stretch of the frame: a moving object
+needs marking again. Not tried on real objects yet.
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

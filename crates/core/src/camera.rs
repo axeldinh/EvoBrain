@@ -138,6 +138,46 @@ pub struct Watcher {
     /// Spikes of the sensor neurons reading each column of the retina.
     pub pixel_spikes: Vec<u64>,
     pub eye: Eye,
+    /// Live teaching (see [`Session`]).
+    pub session: Session,
+    /// Eye columns the mouth bites now (empty without a mouth).
+    pub bite: Vec<bool>,
+}
+
+/// A live teaching session: the user taps the object in the picture (a
+/// stretch of the frame's width, the *target*) and rewards the brain; we
+/// measure whether the gaze locks on it and how well the mouth outlines it.
+#[derive(Clone, Debug, Default)]
+pub struct Session {
+    /// The object: from–to, as shares of the frame's width.
+    pub target: Option<(f32, f32)>,
+    pub taps: u32,
+    pub good: u32,
+    pub bad: u32,
+    /// Ticks with a target set, and with the gaze's centre on it.
+    pub target_ticks: u64,
+    pub on_target_ticks: u64,
+    /// Current run of ticks on target, and the taps it took to first hold
+    /// the target for [`LOCK_TICKS`].
+    pub run: u64,
+    pub lock_on_taps: Option<u32>,
+    /// Bites (mouth busy) while a target is in view, and their IoU with the
+    /// target's columns.
+    pub bites: u64,
+    pub iou_sum: f64,
+}
+
+/// Holding the gaze on the target this long (brain ticks, about 3 s at 30
+/// frames/s and 4 ticks per frame) counts as a lock-on.
+pub const LOCK_TICKS: u64 = 360;
+
+impl Session {
+    pub fn on_target_share(&self) -> Option<f32> {
+        (self.target_ticks > 0).then(|| self.on_target_ticks as f32 / self.target_ticks as f32)
+    }
+    pub fn mean_iou(&self) -> Option<f32> {
+        (self.bites > 0).then(|| (self.iou_sum / self.bites as f64) as f32)
+    }
 }
 
 /// What one frame did.
@@ -169,6 +209,70 @@ impl Watcher {
             spikes: 0,
             pixel_spikes: vec![0; px],
             eye,
+            session: Session::default(),
+            bite: Vec::new(),
+        }
+    }
+
+    /// The user marks the object (`from`–`to`, shares of the frame's
+    /// width) and says "that one": a tap, and dopamine on the next frame
+    /// (returned, to add to the reward).
+    pub fn tap_target(&mut self, from: f32, to: f32) -> f32 {
+        let (a, b) = (from.min(to).clamp(0.0, 1.0), from.max(to).clamp(0.0, 1.0));
+        self.session.target = Some((a, b));
+        self.session.taps += 1;
+        self.session.good += 1;
+        self.session.run = 0;
+        1.0
+    }
+
+    /// Good / Bad buttons (counted; the caller adds the dopamine).
+    pub fn rate(&mut self, good: bool) {
+        if good {
+            self.session.good += 1;
+        } else {
+            self.session.bad += 1;
+        }
+    }
+
+    /// Which eye columns fall on the target now (empty without one).
+    pub fn target_cols(&self) -> Vec<bool> {
+        let Some((a, b)) = self.session.target else {
+            return Vec::new();
+        };
+        let x0 = self.gaze.x - self.gaze.width / 2.0;
+        (0..self.eye.cols)
+            .map(|c| {
+                let x = x0 + self.gaze.width * (c as f32 + 0.5) / self.eye.cols as f32;
+                x >= a && x <= b
+            })
+            .collect()
+    }
+
+    /// Session bookkeeping after one tick.
+    fn measure(&mut self) {
+        let Some((a, b)) = self.session.target else {
+            return;
+        };
+        let s = &mut self.session;
+        s.target_ticks += 1;
+        if self.gaze.x >= a && self.gaze.x <= b {
+            s.on_target_ticks += 1;
+            s.run += 1;
+            if s.run >= LOCK_TICKS && s.lock_on_taps.is_none() {
+                s.lock_on_taps = Some(s.taps);
+            }
+        } else {
+            s.run = 0;
+        }
+        if self.bite.iter().any(|x| *x) {
+            let t = self.target_cols();
+            if t.iter().any(|x| *x) {
+                let inter = self.bite.iter().zip(&t).filter(|(p, q)| **p && **q).count();
+                let union = self.bite.iter().zip(&t).filter(|(p, q)| **p || **q).count();
+                self.session.bites += 1;
+                self.session.iou_sum += inter as f64 / union.max(1) as f64;
+            }
         }
     }
 
@@ -193,6 +297,12 @@ impl Watcher {
                 &mut self.rng,
             );
             self.motors = [m[0], m[1]];
+            if !self.brain.mouth_neurons.is_empty() {
+                let mut mouth = Vec::new();
+                self.brain.mouth(self.eye.cols, &mut mouth);
+                self.bite = mouth.iter().map(|m| *m > self.cfg.bite_threshold).collect();
+            }
+            self.measure();
             self.gaze.steer(m[0], m[1], &self.cfg);
             spikes += self.brain.spikes_last_tick;
             for &(n, input) in &self.brain.sensor_neurons {
@@ -245,6 +355,30 @@ mod tests {
             .flat_map(|y| (0..w).map(move |x| (x, y)))
             .map(|(x, y)| f(x, y))
             .collect()
+    }
+
+    #[test]
+    fn a_session_measures_lock_on_and_bites() {
+        let cfg = Config::at_level(20);
+        let mut w = crate::world::World::new(cfg.clone(), 3);
+        let a = w.agents.remove(0);
+        let mut wt = Watcher::new(&a, &cfg);
+        assert!(wt.target_cols().is_empty());
+        // The target covers the middle of the frame, where the gaze starts.
+        assert_eq!(wt.tap_target(0.6, 0.4), 1.0);
+        assert_eq!(wt.session.target, Some((0.4, 0.6)));
+        let t = wt.target_cols();
+        assert!(t[t.len() / 2] && !t[0] && !t[t.len() - 1], "{t:?}");
+        // Gaze held still on it: locks on after one tap.
+        for _ in 0..LOCK_TICKS {
+            wt.measure();
+        }
+        assert_eq!(wt.session.lock_on_taps, Some(1));
+        assert_eq!(wt.session.on_target_share(), Some(1.0));
+        // A bite of exactly the target's columns: IoU 1.
+        wt.bite = t.clone();
+        wt.measure();
+        assert_eq!(wt.session.mean_iou(), Some(1.0));
     }
 
     #[test]

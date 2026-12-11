@@ -1129,6 +1129,9 @@ struct CamView {
     /// Brain frames per second (smoothed), and when the last one was.
     brain_fps: f32,
     last_look: f64,
+    /// Marking the object on the picture: where the press started (share
+    /// of the frame's width).
+    drag: Option<f32>,
 }
 
 /// How the world is drawn: plain dots, or a richer look for demos.
@@ -3258,6 +3261,7 @@ fn draw_camera(app: &mut App, r: Rect, u: f32) {
     y += u * 0.9;
 
     // The frame, with the gaze: the band the eye reads.
+    let mut tap: Option<(f32, f32)> = None;
     if let (Some(t), Some(f)) = (&app.cam.texture, &app.cam.frame) {
         let aspect = f.height as f32 / f.width as f32;
         let dw = w.min((r.h * 0.5) / aspect);
@@ -3276,8 +3280,49 @@ fn draw_camera(app: &mut App, r: Rect, u: f32) {
         let gx = x0 + (g.x - g.width / 2.0) * dw;
         let gw = g.width * dw;
         let band = (eye_height(g, wt.eye) * dw).max(2.0);
-        draw_rectangle_lines(gx, y + (dh - band) / 2.0, gw, band, 2.0, ACCENT);
+        let by = y + (dh - band) / 2.0;
+        draw_rectangle_lines(gx, by, gw, band, 2.0, ACCENT);
         draw_rectangle_lines(gx, y, gw, dh, 1.0, alpha(ACCENT, 0.4));
+        // The object the user marked (tap or drag across it).
+        if let Some((a, b)) = wt.session.target {
+            let (tx, tw) = (x0 + a * dw, ((b - a) * dw).max(2.0));
+            draw_rectangle(tx, y, tw, dh, alpha(GREEN, 0.12));
+            draw_rectangle_lines(tx, y, tw, dh, 2.0, GREEN);
+        }
+        // What the mouth bites now, on the band.
+        let cols = wt.bite.len();
+        for (c, on) in wt.bite.iter().enumerate() {
+            if *on {
+                let cw = gw / cols as f32;
+                draw_rectangle(gx + c as f32 * cw, by + band, cw - 1.0, u * 0.25, PINK);
+            }
+        }
+        // Tap the object (or drag across it): "that one", + dopamine.
+        let pic = Rect::new(x0, y, dw, dh);
+        let (mx, my) = mouse_position();
+        let fx = ((mx - x0) / dw).clamp(0.0, 1.0);
+        if is_mouse_button_pressed(MouseButton::Left) && pic.contains(vec2(mx, my)) {
+            app.cam.drag = Some(fx);
+        }
+        if let Some(start) = app.cam.drag {
+            draw_rectangle_lines(
+                x0 + start.min(fx) * dw,
+                y,
+                ((fx - start).abs() * dw).max(2.0),
+                dh,
+                1.5,
+                alpha(GREEN, 0.6),
+            );
+            if is_mouse_button_released(MouseButton::Left) {
+                app.cam.drag = None;
+                let (a, b) = if (fx - start).abs() < 0.03 {
+                    (fx - 0.06, fx + 0.06)
+                } else {
+                    (start, fx)
+                };
+                tap = Some((a, b));
+            }
+        }
         y += dh + u * 0.6;
     } else {
         txt_c(
@@ -3329,15 +3374,61 @@ fn draw_camera(app: &mut App, r: Rect, u: f32) {
     txt_c(&fit(&line, small, false, w), x0, y, small, TEXT, false);
     y += u * 1.0;
 
+    // The teaching session.
+    let ss = &wt.session;
+    let line = if ss.target.is_none() {
+        "Tap the object in the picture (or drag across it) to teach: that one".to_string()
+    } else {
+        let pct = |v: Option<f32>| v.map_or("–".into(), |x| format!("{:.0}%", x * 100.0));
+        format!(
+            "{} tap{} · gaze on it {} · {} · mouth outline (IoU) {}",
+            ss.taps,
+            if ss.taps == 1 { "" } else { "s" },
+            pct(ss.on_target_share()),
+            match ss.lock_on_taps {
+                Some(1) => "locked on after 1 tap".into(),
+                Some(n) => format!("locked on after {n} taps"),
+                None => "not locked on yet".into(),
+            },
+            if wt.brain.mouth_neurons.is_empty() {
+                "no mouth".to_string()
+            } else {
+                pct(ss.mean_iou())
+            },
+        )
+    };
+    txt_c(&fit(&line, small, false, w), x0, y, small, TEXT, false);
+    y += u * 1.0;
+    if let (Some((a, b)), Some(wt)) = (tap, app.cam.watcher.as_mut()) {
+        app.cam.reward += wt.tap_target(a, b);
+    }
+
     // Dopamine by hand.
-    let bw = ((w - pad) / 2.0).min(u * 8.0);
+    let bw = ((w - 2.0 * pad) / 3.0).min(u * 8.0);
     let good = Rect::new(x0, y, bw, u * 1.7);
     let bad = Rect::new(x0 + bw + pad, y, bw, u * 1.7);
+    let keep = Rect::new(x0 + 2.0 * (bw + pad), y, bw, u * 1.7);
     if button(good, "Good (+ dopamine)", small, false) {
         app.cam.reward += 1.0;
+        if let Some(wt) = app.cam.watcher.as_mut() {
+            wt.rate(true);
+        }
     }
     if button(bad, "Bad (− dopamine)", small, false) {
         app.cam.reward -= 1.0;
+        if let Some(wt) = app.cam.watcher.as_mut() {
+            wt.rate(false);
+        }
+    }
+    // Continued learning: the agent in the world gets the brain as the
+    // camera session left it.
+    if button(keep, "Keep what it learned", small, false) {
+        if let (Some(wt), Some(id)) = (app.cam.watcher.as_ref(), app.cam.agent) {
+            if let Some(a) = app.world.agents.iter_mut().find(|a| a.id == id) {
+                a.brain = wt.brain.clone();
+                app.toast(&format!("Agent #{id} keeps its camera learning"));
+            }
+        }
     }
 }
 
