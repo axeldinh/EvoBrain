@@ -1020,6 +1020,9 @@ struct App {
     steps_per_sec: f32,
     scroll: f32,
     drag_y: Option<f32>,
+    /// A level row being pressed: (level, where the press started). It is
+    /// picked on release, unless the finger moved (then it was a scroll).
+    level_press: Option<(u8, Vec2)>,
     style: Style,
     show: ShowState,
     /// Settings for the next "New world" (live settings are also applied
@@ -1206,6 +1209,7 @@ impl App {
             steps_per_sec: 0.0,
             scroll: 0.0,
             drag_y: None,
+            level_press: None,
             style: match style_path().and_then(|p| std::fs::read_to_string(p).ok()) {
                 Some(v) if v.trim() == "showcase" => Style::Showcase,
                 _ => Style::Simple,
@@ -2713,8 +2717,9 @@ const LEVEL_GROUPS: [(&str, u8, u8); 3] = [
     ("Photos", 21, MAX_LEVEL),
 ];
 
-/// A level in the list: number badge, name, and its one-line description.
-fn level_row(r: Rect, n: u8, active: bool, u: f32, taken: &mut bool) -> bool {
+/// Draws a level in the list: number badge, name, and its one-line
+/// description (the tap is handled by the caller).
+fn level_row(r: Rect, n: u8, active: bool, u: f32) {
     let col = if active {
         ACCENT
     } else if hovered(r) {
@@ -2757,11 +2762,6 @@ fn level_row(r: Rect, n: u8, active: bool, u: f32, taken: &mut bool) -> bool {
         if active { TEXT } else { DIM },
         false,
     );
-    let hit = clicked_in(r);
-    if hit {
-        *taken = true;
-    }
-    hit
 }
 
 fn draw_settings(app: &mut App, r: Rect, u: f32) {
@@ -2832,6 +2832,15 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
     y += hint_s * 1.6;
     // One tappable row per level (number, name, description), grouped by
     // path; two columns when the panel is wide.
+    if let Some((_, p0)) = app.level_press {
+        let moved = Vec2::from(mouse_position()).distance(p0) > u * 0.6;
+        if moved
+            || !(is_mouse_button_down(MouseButton::Left)
+                || is_mouse_button_released(MouseButton::Left))
+        {
+            app.level_press = None;
+        }
+    }
     let cols = if w > u * 30.0 { 2 } else { 1 };
     let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
     let lh = u * 2.8;
@@ -2850,8 +2859,19 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
                 cw,
                 lh,
             );
-            if level_row(br, n, n == cur, u, &mut taken) && n != cur {
-                set_level(app, n);
+            level_row(br, n, n == cur, u);
+            // Tap = press and release on the same row without moving; the
+            // press does not stop a drag, so scrolling never picks a level.
+            if clicked_in(br) {
+                app.level_press = Some((n, mouse_position().into()));
+            }
+            if app.level_press.is_some_and(|(p, _)| p == n)
+                && is_mouse_button_released(MouseButton::Left)
+            {
+                app.level_press = None;
+                if hovered(br) && n != cur {
+                    set_level(app, n);
+                }
             }
         }
         y += count.div_ceil(cols) as f32 * (lh + gap * 0.6) + gap;
