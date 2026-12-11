@@ -144,7 +144,7 @@ world behaves; they never tell an agent what to do.
 | 31 Photo takes over | 80% photo, half decoys | only the photo, clearer |
 | 32 On the move | level 20's items, half of them drifting | tracking a moving target |
 | 33 All moving | every item drifts | the same, all the time |
-| 34 Wobblers | plain items; the poison kind is a little darker and sways side to side as it drifts | brightness, or motion |
+| 34 Wobblers | light food glides; dark poison sways side to side as it drifts | brightness (or motion) |
 | 35 Faint wobblers | nearly the same grey | motion more than brightness |
 | 36 Only the wobble | the same grey: only the sway tells | comparing one tick with the next |
 

@@ -320,7 +320,7 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
         33 => ("All moving", "Every item drifts"),
         34 => (
             "Wobblers",
-            "Plain items; the poison kind is a little darker and sways",
+            "Light food glides, dark poison sways as it drifts",
         ),
         35 => (
             "Faint wobblers",
@@ -568,8 +568,9 @@ impl Config {
     }
 
     /// Levels 32–36: motion. 32–33: level 20's items drifting (half, then
-    /// all): tracking a moving target before eating it. 34–36: plain items
-    /// of nearly (34–35), then exactly (36) the same grey; the poison kind
+    /// all): tracking a moving target before eating it. 34–36: plain items,
+    /// light and dark (34, where a lineage can start from scratch), nearly
+    /// (35), then exactly (36) the same grey; the poison kind
     /// sways side to side as it drifts (seen only: both kinds travel the
     /// same straight paths) while food glides. At 36 only motion tells them apart: a brain has to compare
     /// what it sees from one tick to the next.
@@ -580,15 +581,16 @@ impl Config {
         self.food_speed = 0.3;
         self.moving_share = if level == 32 { 0.5 } else { 1.0 };
         if level >= 34 {
-            const A: f32 = 0.8;
-            let b = match level {
-                34 => 0.68,
-                35 => 0.76,
-                _ => A,
+            // 34: light food, dark poison (a lineage can start here from
+            // scratch); 35: nearly the same grey; 36: the same.
+            let (a, b) = match level {
+                34 => (0.85, 0.25),
+                35 => (0.8, 0.72),
+                _ => (0.8, 0.8),
             };
             self.banded_b = false;
             self.core_a = None;
-            self.colour_a = [A; 3];
+            self.colour_a = [a; 3];
             self.colour_b = [b; 3];
             self.wobble_b = 2.5;
         }
