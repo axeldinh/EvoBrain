@@ -137,13 +137,36 @@ world behaves; they never tell an agent what to do.
 | 24 Photos | the photos alone | anything that tells the two pictures apart |
 | 25 Same-grey photos | the cup with exactly the cat's greys | only the picture, not a single pixel |
 | 26 Photos on bricks | as 25, in front of a brick wall all around | the same, with a busy background |
+| 27 Decoys | 60% photo; one item in ten wears the other kind's pattern (its photo stays its own) | the pattern still, but the photo starts to pay |
+| 28 More decoys | one item in four | pattern and photo |
+| 29 Many decoys | two in five | mostly the photo |
+| 30 Pattern says nothing | half the items are decoys | only the photo |
+| 31 Photo takes over | 80% photo, half decoys | only the photo, clearer |
+| 32 On the move | level 20's items, half of them drifting | tracking a moving target |
+| 33 All moving | every item drifts | the same, all the time |
+| 34 Wobblers | plain items; the poison kind is a little darker and wobbles (often turns) | brightness, or motion |
+| 35 Faint wobblers | nearly the same grey | motion more than brightness |
+| 36 Only the wobble | the same grey: only how they move tells | comparing one tick with the next |
 
-On levels 9–26 food stays still (time to look before eating), poison costs
+On levels 9–31 food stays still (time to look before eating), poison costs
 60 energy instead of 25, and neurons, synapses and spikes cost a quarter
 of the usual: looking carefully has to pay. On the photo levels (21–26)
 poison costs 45 and food grows twice as fast: at 60, any step that briefly
 confuses a lineage starves it (food gives 50), and bigger populations
 survive bad luck.
+
+**Decoys (27–31)**: on levels 21–24 nothing selected for the photo while
+the old pattern still worked, and lineages died once it faded. Here the
+blend stays at 60% photo, but a growing share of items wear the other
+kind's pattern: the pattern becomes unreliable while it is still visible,
+so reading the photo pays before the pattern fades. Poison costs 35.
+Stats: accuracy on decoys vs honest items (above 50% on decoys = going by
+the photo).
+
+**Motion (32–36)**: items drift at 0.3 per tick; on 34–36 the poison kind
+*wobbles* (turns to a new heading with chance 0.15 per tick) while food
+glides straight. At 36 both look exactly the same. Stats: accuracy on
+moving vs still items, drift speed, wobble.
 
 Levels 7–26 start the path towards camera images
 ([docs/vision-roadmap.md](docs/vision-roadmap.md)). The eyes see in
@@ -168,7 +191,7 @@ All in `Config` (`evobrain config` prints an editable file):
 | Neuron/synapse/spike costs | Small, efficient brains unless intelligence pays |
 | Food regrowth | Competition, carrying capacity |
 
-Presets: `level1` … `level26`, `forage` (= level 1) and `learn` (level 1
+Presets: `level1` … `level36`, `forage` (= level 1) and `learn` (level 1
 colours swapping every 2500 ticks).
 
 ## What happens (first runs, retina)
