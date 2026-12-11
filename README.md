@@ -92,6 +92,11 @@ The genome does not list synapses. It holds rules for growing a brain:
   energy. A bigger brain only survives if it pays for itself.
 - Reproduction is asexual: at an evolvable energy threshold, the parent gives
   part of its energy to a mutated copy. The mutation rate evolves too.
+- Safety net: if the population falls below *min agents* (40), the world
+  adds newcomers. By default 80% are mutated copies of survivors picked
+  at random (no score: being alive is the only thing that counts) and 20%
+  are fully random brains for fresh variety (setting *Random newcomers*).
+  With nobody left alive, all newcomers are random.
 
 ### Levels: a world that gets harder, by hand
 The **Level** button in the app (or `--level N` in the CLI) changes the

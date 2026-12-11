@@ -10,7 +10,7 @@ mod share;
 mod webcam;
 
 use evobrain_core::camera::{eye_height, Frame, Watcher};
-use evobrain_core::config::{level_info, MAX_LEVEL};
+use evobrain_core::config::{level_info, FIRST_GREY_LEVEL, MAX_LEVEL};
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
 use evobrain_core::world::{core_colour, food_colour, rock_colour, Agent, Food, SAVE_VERSION};
@@ -451,12 +451,15 @@ fn charts(tab: Tab) -> Vec<Chart> {
             ),
             chart(
                 "Births and deaths",
-                "Per 500 ticks; reseeds = random newcomers",
+                "Per 500 ticks; newcomers below min agents: copies of survivors, or random",
                 Count,
                 vec![
                     s("births", GREEN, |w| Some(w.births as f32)),
                     s("deaths", RED, |w| Some(w.deaths as f32)),
-                    dashed("reseeds", DIM, |w| Some(w.reseeds as f32)),
+                    dashed("copies", BLUE, |w| Some(w.reseed_copies as f32)),
+                    dashed("random", DIM, |w| {
+                        Some(w.reseeds.saturating_sub(w.reseed_copies) as f32)
+                    }),
                 ],
             ),
             chart(
@@ -2460,7 +2463,7 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
                 },
                 Field {
                     name: "Min agents",
-                    hint: "Random newcomers are added below this",
+                    hint: "Newcomers are added below this",
                     step: 5.0,
                     min: 0.0,
                     max: 1000.0,
@@ -2471,6 +2474,17 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
                         c.min_population = v as usize;
                         c.max_population = c.max_population.max(c.min_population);
                     },
+                },
+                Field {
+                    name: "Random newcomers",
+                    hint: "Share of newcomers that are random; the rest copy survivors",
+                    step: 0.1,
+                    min: 0.0,
+                    max: 1.0,
+                    live: true,
+                    whole: false,
+                    get: |c| c.reseed_random_share,
+                    set: |c, v| c.reseed_random_share = v,
                 },
                 Field {
                     name: "Starting agents",
@@ -2692,6 +2706,64 @@ fn share_experiment(app: &mut App) {
     }
 }
 
+/// Level paths shown as groups in the settings (title, first, last).
+const LEVEL_GROUPS: [(&str, u8, u8); 3] = [
+    ("Colour", 1, FIRST_GREY_LEVEL - 1),
+    ("Greyscale", FIRST_GREY_LEVEL, 20),
+    ("Photos", 21, MAX_LEVEL),
+];
+
+/// A level in the list: number badge, name, and its one-line description.
+fn level_row(r: Rect, n: u8, active: bool, u: f32, taken: &mut bool) -> bool {
+    let col = if active {
+        ACCENT
+    } else if hovered(r) {
+        HOVER
+    } else {
+        RAISED
+    };
+    rrect(r, u * 0.45, col);
+    let (name, desc) = level_info(n);
+    let pad = u * 0.5;
+    let badge = r.h - pad * 1.2;
+    let br = Rect::new(r.x + pad * 0.6, r.y + pad * 0.6, badge, badge);
+    rrect(br, badge * 0.3, if active { rgb(0x3d6fd6) } else { CARD });
+    let num = n.to_string();
+    let ns = u * 0.8;
+    txt_c(
+        &num,
+        br.x + (br.w - text_w(&num, ns, true)) / 2.0,
+        br.y + br.h / 2.0,
+        ns,
+        TEXT,
+        true,
+    );
+    let tx = br.x + br.w + pad;
+    let tw = r.x + r.w - tx - pad;
+    let (s1, s2) = (u * 0.72, u * 0.56);
+    txt_c(
+        &fit(name, s1, true, tw),
+        tx,
+        r.y + r.h * 0.33,
+        s1,
+        TEXT,
+        true,
+    );
+    txt_c(
+        &fit(desc, s2, false, tw),
+        tx,
+        r.y + r.h * 0.69,
+        s2,
+        if active { TEXT } else { DIM },
+        false,
+    );
+    let hit = clicked_in(r);
+    if hit {
+        *taken = true;
+    }
+    hit
+}
+
 fn draw_settings(app: &mut App, r: Rect, u: f32) {
     let groups = settings_fields();
     let gap = u * 0.5;
@@ -2758,24 +2830,32 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
         false,
     );
     y += hint_s * 1.6;
-    let per_row = if w > u * 22.0 { MAX_LEVEL as usize } else { 5 };
-    let lb = (w - gap * (per_row as f32 - 1.0)) / per_row as f32;
-    let lh = u * 1.9;
-    for i in 0..MAX_LEVEL as usize {
-        let (cx, cy) = (i % per_row, i / per_row);
-        let br = Rect::new(
-            x0 + cx as f32 * (lb + gap),
-            y + cy as f32 * (lh + gap),
-            lb,
-            lh,
-        );
-        let n = i as u8 + 1;
-        if press_button(br, &n.to_string(), name_s, n == cur, &mut taken) && n != cur {
-            set_level(app, n);
+    // One tappable row per level (number, name, description), grouped by
+    // path; two columns when the panel is wide.
+    let cols = if w > u * 30.0 { 2 } else { 1 };
+    let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+    let lh = u * 2.8;
+    for (title, from, to) in LEVEL_GROUPS {
+        txt_c(title, x0, y + name_s * 0.6, name_s, DIM, true);
+        y += name_s * 1.5;
+        let count = (to - from + 1) as usize;
+        for i in 0..count {
+            let n = from + i as u8;
+            let rows = count.div_ceil(cols);
+            // Column-major, so the levels read top to bottom.
+            let (cx, cy) = (i / rows, i % rows);
+            let br = Rect::new(
+                x0 + cx as f32 * (cw + gap),
+                y + cy as f32 * (lh + gap * 0.6),
+                cw,
+                lh,
+            );
+            if level_row(br, n, n == cur, u, &mut taken) && n != cur {
+                set_level(app, n);
+            }
         }
+        y += count.div_ceil(cols) as f32 * (lh + gap * 0.6) + gap;
     }
-    let lrows = (MAX_LEVEL as usize).div_ceil(per_row);
-    y += lrows as f32 * (lh + gap);
     txt_c(
         &fit(
             "Applied live: the agents stay and have to cope",

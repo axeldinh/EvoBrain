@@ -338,6 +338,34 @@ impl World {
         self.stats.reseeds += 1;
     }
 
+    /// A newcomer that is a mutated copy of living agent `i`, placed at
+    /// random with the starting energy. The world pays, not the survivor,
+    /// and it does not count as the survivor's child; it continues its
+    /// lineage. Survival is the only thing that picks who gets copied.
+    fn spawn_copy(&mut self, i: usize) {
+        let a = &mut self.agents[i];
+        let mut crng = a.rng.fork();
+        let genome = a
+            .genome
+            .mutated(&mut crng, self.cfg.max_neurons, self.cfg.retina_pixels);
+        let (parent, generation, founder) = (a.id, a.generation + 1, a.founder);
+        let x = self.rng.range(0.0, self.cfg.width);
+        let y = self.rng.range(0.0, self.cfg.height);
+        let energy = self.cfg.start_energy;
+        self.add_agent(
+            genome,
+            crng,
+            x,
+            y,
+            energy,
+            parent,
+            generation,
+            Some(founder),
+        );
+        self.stats.reseeds += 1;
+        self.stats.reseed_copies += 1;
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn add_agent(
         &mut self,
@@ -597,9 +625,16 @@ impl World {
             self.stats.window.births += 1;
         }
 
-        // 6. Safety net against extinction.
+        // 6. Safety net against extinction: newcomers are mostly mutated
+        // copies of survivors, some fully random.
+        let alive = self.agents.len();
         while self.agents.len() < cfg.min_population {
-            self.spawn_random();
+            if alive == 0 || self.rng.chance(cfg.reseed_random_share.clamp(0.0, 1.0)) {
+                self.spawn_random();
+            } else {
+                let i = self.rng.below(alive);
+                self.spawn_copy(i);
+            }
         }
     }
 
