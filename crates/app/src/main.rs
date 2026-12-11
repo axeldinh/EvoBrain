@@ -10,7 +10,9 @@ mod share;
 mod webcam;
 
 use evobrain_core::camera::{eye_height, Frame, Watcher};
-use evobrain_core::config::{level_info, FIRST_GREY_LEVEL, MAX_LEVEL};
+use evobrain_core::config::{
+    level_info, FIRST_GREY_LEVEL, FIRST_MOTION_LEVEL, FIRST_PHOTO_LEVEL, MAX_LEVEL,
+};
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
 use evobrain_core::world::{core_colour, food_colour, rock_colour, Agent, Food, SAVE_VERSION};
@@ -762,6 +764,35 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 "Largest gap between kinds in brightest, darkest or average grey (0 = only the arrangement)",
                 Number,
                 vec![s("cue", AMBER, |w| Some(w.one_pixel_cue))],
+            ),
+            chart(
+                "Decoys",
+                "Accuracy on items wearing the other kind's pattern; above 50%: going by the photo",
+                Percent,
+                vec![
+                    s("decoys", AMBER, |w| w.decoy_accuracy),
+                    s("honest", GREEN, |w| w.honest_accuracy),
+                    dashed("decoy share", DIM, |w| Some(w.pattern_swap)),
+                ],
+            ),
+            chart(
+                "Moving vs still",
+                "Accuracy on drifting items and on still ones",
+                Percent,
+                vec![
+                    s("moving", BLUE, |w| w.moving_accuracy),
+                    s("still", GREEN, |w| w.still_accuracy),
+                    dashed("moving share", DIM, |w| Some(w.moving_share)),
+                ],
+            ),
+            chart(
+                "Motion",
+                "How fast items drift; dashed: how often the poison kind wobbles (×10)",
+                Number,
+                vec![
+                    s("speed", BLUE, |w| Some(w.food_speed)),
+                    dashed("wobble ×10", AMBER, |w| Some(10.0 * w.wobble_b)),
+                ],
             ),
             chart(
                 "Speed when eating",
@@ -2720,10 +2751,11 @@ fn share_experiment(app: &mut App) {
 }
 
 /// Level paths shown as groups in the settings (title, first, last).
-const LEVEL_GROUPS: [(&str, u8, u8); 3] = [
+const LEVEL_GROUPS: [(&str, u8, u8); 4] = [
     ("Colour", 1, FIRST_GREY_LEVEL - 1),
-    ("Greyscale", FIRST_GREY_LEVEL, 20),
-    ("Photos", 21, MAX_LEVEL),
+    ("Greyscale", FIRST_GREY_LEVEL, FIRST_PHOTO_LEVEL - 1),
+    ("Photos", FIRST_PHOTO_LEVEL, FIRST_MOTION_LEVEL - 1),
+    ("Motion", FIRST_MOTION_LEVEL, MAX_LEVEL),
 ];
 
 /// Draws a level in the list: number badge, name, and its one-line

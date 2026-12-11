@@ -60,6 +60,19 @@ pub struct Config {
     /// colours and spot (0): blends one into the other in small steps.
     #[serde(default = "one_f32")]
     pub photo_mix: f32,
+    /// Decoys: this share of items show the other kind's colours and spot
+    /// (their photo stays their own), so the pattern sometimes lies and
+    /// the photo pays before the pattern fades.
+    #[serde(default)]
+    pub pattern_swap: f32,
+    /// Share of items that drift (`food_speed`); the rest stay still.
+    #[serde(default = "one_f32")]
+    pub moving_share: f32,
+    /// Wobble: each tick, a moving kind-B item turns to a new random
+    /// heading with this chance (kind A keeps its course): the kinds can
+    /// differ in how they move, not only in how they look.
+    #[serde(default)]
+    pub wobble_b: f32,
     /// A 360° photo all around instead of the plain background.
     #[serde(default)]
     pub panorama: Option<String>,
@@ -158,6 +171,9 @@ impl Default for Config {
             photo_b: None,
             photo_mix: 1.0,
             panorama: None,
+            pattern_swap: 0.0,
+            moving_share: 1.0,
+            wobble_b: 0.0,
             custom_photos: Vec::new(),
             background: [0.05, 0.05, 0.08],
             greyscale: false,
@@ -198,7 +214,11 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 26;
+pub const MAX_LEVEL: u8 = 36;
+
+/// First level of the photo path, and of the motion path.
+pub const FIRST_PHOTO_LEVEL: u8 = 21;
+pub const FIRST_MOTION_LEVEL: u8 = 32;
 
 /// First level of the greyscale path (towards camera images).
 pub const FIRST_GREY_LEVEL: u8 = 7;
@@ -267,9 +287,43 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
             "Same-grey photos",
             "The cup with exactly the cat's greys: only the picture tells",
         ),
-        _ => (
+        26 => (
             "Photos on bricks",
             "Same-grey photos in front of a brick wall all around",
+        ),
+        27 => (
+            "Decoys",
+            "60% photo; one item in ten wears the other kind's pattern",
+        ),
+        28 => (
+            "More decoys",
+            "One item in four wears the other kind's pattern",
+        ),
+        29 => (
+            "Many decoys",
+            "Two items in five wear the other kind's pattern",
+        ),
+        30 => (
+            "Pattern says nothing",
+            "Half the items wear the other kind's pattern: only the photo tells",
+        ),
+        31 => (
+            "Photo takes over",
+            "80% photo, and the pattern still says nothing",
+        ),
+        32 => ("On the move", "Level 20's items, half of them drifting"),
+        33 => ("All moving", "Every item drifts"),
+        34 => (
+            "Wobblers",
+            "Plain items; the poison kind is a little darker and wobbles",
+        ),
+        35 => (
+            "Faint wobblers",
+            "Nearly the same grey: the wobble tells more than the grey",
+        ),
+        _ => (
+            "Only the wobble",
+            "Same grey: only how they move tells them apart",
         ),
     }
 }
@@ -307,6 +361,9 @@ impl Config {
         self.photo_b = d.photo_b.clone();
         self.photo_mix = d.photo_mix;
         self.panorama = d.panorama.clone();
+        self.pattern_swap = d.pattern_swap;
+        self.moving_share = d.moving_share;
+        self.wobble_b = d.wobble_b;
         self.item_radius = d.item_radius;
         self.retina_noise = d.retina_noise;
         self.rock_count = d.rock_count;
@@ -385,7 +442,15 @@ impl Config {
                 // Rim brightness that gives the spotted kind the plain kind's
                 // average grey.
                 let same_average = PLAIN / (1.0 - width * (1.0 - dark));
-                if level >= 21 {
+                if level >= FIRST_MOTION_LEVEL {
+                    self.apply_motion_level(level);
+                    return;
+                }
+                if level >= 27 {
+                    self.apply_decoy_level(level);
+                    return;
+                }
+                if level >= FIRST_PHOTO_LEVEL {
                     self.apply_photo_level(level);
                     return;
                 }
@@ -472,6 +537,56 @@ impl Config {
             _ => 1.0,
         };
         self.panorama = (level >= 26).then(|| "bricks".into());
+    }
+
+    /// Levels 27–31: decoys. Level 22–23's blend (60% photo, where lineages
+    /// still cope), but a growing share of items wear the other kind's
+    /// pattern; their photo stays their own. The pattern becomes unreliable
+    /// while it is still visible, so reading the photo starts to pay before
+    /// the pattern fades (on levels 21–24 nothing selected for the photo
+    /// until the pattern was gone). At half decoys (30) the pattern says
+    /// nothing at all; then the photo takes over (31, 80%). Poison is
+    /// milder still around the cliff.
+    fn apply_decoy_level(&mut self, level: u8) {
+        self.apply_photo_level(24);
+        self.poison_energy = -35.0;
+        self.photo_b = Some("cup".into());
+        let (mix, swap) = match level {
+            27 => (0.6, 0.1),
+            28 => (0.6, 0.25),
+            29 => (0.6, 0.4),
+            30 => (0.6, 0.5),
+            _ => (0.8, 0.5),
+        };
+        self.photo_mix = mix;
+        self.pattern_swap = swap;
+    }
+
+    /// Levels 32–36: motion. 32–33: level 20's items drifting (half, then
+    /// all): tracking a moving target before eating it. 34–36: plain items
+    /// of nearly (34–35), then exactly (36) the same grey; the poison kind
+    /// wobbles (often turns to a new heading) while food glides in straight
+    /// lines. At 36 only motion tells them apart: a brain has to compare
+    /// what it sees from one tick to the next.
+    fn apply_motion_level(&mut self, level: u8) {
+        self.apply_inside_out_level(20);
+        self.poison_energy = -45.0;
+        self.food_regrowth = 2.0 * Config::default().food_regrowth;
+        self.food_speed = 0.3;
+        self.moving_share = if level == 32 { 0.5 } else { 1.0 };
+        if level >= 34 {
+            const A: f32 = 0.8;
+            let b = match level {
+                34 => 0.68,
+                35 => 0.76,
+                _ => A,
+            };
+            self.banded_b = false;
+            self.core_a = None;
+            self.colour_a = [A; 3];
+            self.colour_b = [b; 3];
+            self.wobble_b = 0.15;
+        }
     }
 
     /// A photo by name: the world's own first, then the built-in ones.

@@ -45,6 +45,24 @@ pub struct Counters {
     /// Sum of the eater's speed at each meal.
     #[serde(default)]
     pub meal_speed_sum: f64,
+    /// Meals of decoys (items wearing the other kind's pattern) and of
+    /// honest items; of moving and of still items.
+    #[serde(default)]
+    pub decoy_good: u64,
+    #[serde(default)]
+    pub decoy_bad: u64,
+    #[serde(default)]
+    pub honest_good: u64,
+    #[serde(default)]
+    pub honest_bad: u64,
+    #[serde(default)]
+    pub moving_good: u64,
+    #[serde(default)]
+    pub moving_bad: u64,
+    #[serde(default)]
+    pub still_good: u64,
+    #[serde(default)]
+    pub still_bad: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -299,6 +317,39 @@ pub struct Window {
     #[serde(default)]
     pub rf_opponent_share: Option<f32>,
 
+    /// Share of items that drift.
+    #[serde(default)]
+    pub moving_share: f32,
+
+    /// How fast items drift (the world's lever); moving share below.
+    #[serde(default)]
+    pub food_speed: f32,
+
+    /// Chance per tick that a moving poison-kind item turns (the world's lever).
+    #[serde(default)]
+    pub wobble_b: f32,
+
+    /// Share of items that are decoys (the world's lever).
+    #[serde(default)]
+    pub pattern_swap: f32,
+
+    /// Accuracy on still items.
+    #[serde(default)]
+    pub still_accuracy: Option<f32>,
+
+    /// Accuracy on moving items.
+    #[serde(default)]
+    pub moving_accuracy: Option<f32>,
+
+    /// Accuracy on honest items (pattern and photo agree).
+    #[serde(default)]
+    pub honest_accuracy: Option<f32>,
+
+    /// Accuracy on decoys (items wearing the other kind's pattern): above 0.5,
+    /// brains go by the photo, not the pattern.
+    #[serde(default)]
+    pub decoy_accuracy: Option<f32>,
+
     /// Items the eye draws per agent per tick (in view and nearest on some ray).
     #[serde(default)]
     pub eye_items_drawn: f32,
@@ -317,11 +368,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share,eye_items_checked,eye_items_drawn";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share,eye_items_checked,eye_items_drawn,decoy_accuracy,honest_accuracy,moving_accuracy,still_accuracy,pattern_swap,wobble_b,food_speed,moving_share";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2},{:.4},{:.4}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2},{:.4},{:.4},{},{},{},{},{:.4},{:.4},{:.4},{:.4}",
             self.tick,
             self.population,
             self.good_colour,
@@ -402,6 +453,14 @@ impl Window {
             self.reseed_random_share,
             self.eye_items_checked,
             self.eye_items_drawn,
+            csv_opt(self.decoy_accuracy),
+            csv_opt(self.honest_accuracy),
+            csv_opt(self.moving_accuracy),
+            csv_opt(self.still_accuracy),
+            self.pattern_swap,
+            self.wobble_b,
+            self.food_speed,
+            self.moving_share,
         )
     }
 }
@@ -416,9 +475,23 @@ impl Stats {
         since_flip: u64,
         flip_period: u64,
         speed: f32,
+        decoy: bool,
+        moving: bool,
     ) {
         let c = &mut self.window;
         c.meal_speed_sum += speed as f64;
+        let (g, b) = if decoy {
+            (&mut c.decoy_good, &mut c.decoy_bad)
+        } else {
+            (&mut c.honest_good, &mut c.honest_bad)
+        };
+        *if good { g } else { b } += 1;
+        let (g, b) = if moving {
+            (&mut c.moving_good, &mut c.moving_bad)
+        } else {
+            (&mut c.still_good, &mut c.still_bad)
+        };
+        *if good { g } else { b } += 1;
         let (g, b) = if meals_before < NOVICE_MEALS {
             (&mut c.novice_good, &mut c.novice_bad)
         } else {
@@ -739,6 +812,14 @@ impl Stats {
             rf_opponent_share: share(rf_opp as u64, rf_n as u64),
             eye_items_checked: mean(&|a| a.eye_checked as f32 / a.age.max(1) as f32),
             eye_items_drawn: mean(&|a| a.eye_drawn as f32 / a.age.max(1) as f32),
+            decoy_accuracy: share(c.decoy_good, c.decoy_good + c.decoy_bad),
+            honest_accuracy: share(c.honest_good, c.honest_good + c.honest_bad),
+            moving_accuracy: share(c.moving_good, c.moving_good + c.moving_bad),
+            still_accuracy: share(c.still_good, c.still_good + c.still_bad),
+            pattern_swap: cfg.pattern_swap,
+            wobble_b: cfg.wobble_b,
+            food_speed: cfg.food_speed,
+            moving_share: cfg.moving_share,
             synapse_updates_per_tick: upd_per_tick / n,
             synapse_update_share: if syn_total > 0.0 {
                 upd_per_tick / syn_total

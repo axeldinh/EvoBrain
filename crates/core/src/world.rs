@@ -24,6 +24,12 @@ pub struct Food {
     /// `colour_jitter`).
     #[serde(default)]
     pub shade: [f32; 3],
+    /// Wears the other kind's colours and spot (see `pattern_swap`).
+    #[serde(default)]
+    pub decoy: bool,
+    /// Does not drift (see `moving_share`).
+    #[serde(default)]
+    pub still: bool,
 }
 
 /// Inedible clutter. Rocks do not move and cannot be eaten; they only get
@@ -39,8 +45,14 @@ pub struct Rock {
 pub const SAVE_VERSION: u32 = 2;
 
 /// Colour of a food item as the eyes see it (before distance shading).
+/// The kind whose colours and spot an item wears (a decoy wears the
+/// other kind's).
+pub fn pattern_kind(f: &Food) -> u8 {
+    f.kind ^ (f.decoy as u8)
+}
+
 pub fn food_colour(cfg: &Config, f: &Food) -> [f32; 3] {
-    let base = if f.kind == 0 {
+    let base = if pattern_kind(f) == 0 {
         cfg.colour_a
     } else {
         cfg.colour_b
@@ -54,7 +66,7 @@ pub fn rock_colour(cfg: &Config, r: &Rock) -> [f32; 3] {
 
 /// Is this food item drawn with a dark core?
 pub fn is_banded(cfg: &Config, f: &Food) -> bool {
-    cfg.banded_b && f.kind == 1
+    cfg.banded_b && pattern_kind(f) == 1
 }
 
 /// The colour of an item's middle (`core_width` of it), if it differs from
@@ -62,7 +74,7 @@ pub fn is_banded(cfg: &Config, f: &Food) -> bool {
 pub fn core_colour(cfg: &Config, f: &Food) -> Option<[f32; 3]> {
     if is_banded(cfg, f) {
         Some(food_colour(cfg, f).map(|x| x * cfg.core_darkness))
-    } else if f.kind == 0 {
+    } else if pattern_kind(f) == 0 {
         cfg.core_a
     } else {
         None
@@ -318,7 +330,7 @@ impl World {
     fn random_food(cfg: &Config, rng: &mut Rng) -> Food {
         let a = rng.range(0.0, TAU);
         let s = cfg.food_speed * rng.range(0.5, 1.5);
-        Food {
+        let mut f = Food {
             x: rng.range(0.0, cfg.width),
             y: rng.range(0.0, cfg.height),
             vx: a.cos() * s,
@@ -329,6 +341,34 @@ impl World {
                 rng.range(-1.0, 1.0),
                 rng.range(-1.0, 1.0),
             ],
+            decoy: false,
+            still: false,
+        };
+        Self::roll_traits(cfg, &mut f, rng);
+        f
+    }
+
+    /// Decoy and still, from the level's shares (no draw when a share is
+    /// 0 or 1, so older levels replay as before).
+    fn roll_traits(cfg: &Config, f: &mut Food, rng: &mut Rng) {
+        f.decoy = cfg.pattern_swap > 0.0 && rng.chance(cfg.pattern_swap);
+        f.still = cfg.moving_share < 1.0 && !rng.chance(cfg.moving_share);
+        if f.still {
+            f.vx = 0.0;
+            f.vy = 0.0;
+        }
+    }
+
+    /// After a level change: every item gets the new level's decoys, still
+    /// share and drift speed.
+    fn refit_food(&mut self) {
+        let cfg = &self.cfg;
+        for f in self.food.iter_mut() {
+            let a = self.rng.range(0.0, TAU);
+            let s = cfg.food_speed * self.rng.range(0.5, 1.5);
+            f.vx = a.cos() * s;
+            f.vy = a.sin() * s;
+            Self::roll_traits(cfg, f, &mut self.rng);
         }
     }
 
@@ -350,6 +390,7 @@ impl World {
     pub fn set_level(&mut self, level: u8) {
         self.cfg.apply_level(level);
         self.fit_rocks();
+        self.refit_food();
         self.stats.level_changes += 1;
     }
 
@@ -443,8 +484,18 @@ impl World {
             f.x = (f.x + f.vx).rem_euclid(cfg.width);
             f.y = (f.y + f.vy).rem_euclid(cfg.height);
         }
+        if cfg.wobble_b > 0.0 && cfg.food_speed > 0.0 {
+            for f in self.food.iter_mut().filter(|f| f.kind == 1 && !f.still) {
+                if self.rng.chance(cfg.wobble_b) {
+                    let s = (f.vx * f.vx + f.vy * f.vy).sqrt();
+                    let a = self.rng.range(0.0, TAU);
+                    f.vx = a.cos() * s;
+                    f.vy = a.sin() * s;
+                }
+            }
+        }
         if cfg.food_speed > 0.0 && self.tick % 97 == 0 {
-            for f in self.food.iter_mut() {
+            for f in self.food.iter_mut().filter(|f| !f.still) {
                 if self.rng.chance(0.1) {
                     let a = self.rng.range(0.0, TAU);
                     let s = cfg.food_speed * self.rng.range(0.5, 1.5);
@@ -550,7 +601,8 @@ impl World {
             });
             if let Some(i) = hit {
                 eaten[i as usize] = true;
-                let kind = self.food[i as usize].kind;
+                let f = &self.food[i as usize];
+                let (kind, decoy, moving) = (f.kind, f.decoy, f.vx != 0.0 || f.vy != 0.0);
                 let good = kind == self.good_kind;
                 self.stats.record_meal(
                     good,
@@ -558,6 +610,8 @@ impl World {
                     self.tick - self.stats.last_flip_tick,
                     cfg.flip_period,
                     a.speed,
+                    decoy,
+                    moving,
                 );
                 a.taste[kind as usize] = 1.0;
                 if good {
@@ -1011,6 +1065,7 @@ mod tests {
                     vy: 0.0,
                     kind: rng.below(2) as u8,
                     shade: [rng.range(-1.0, 1.0), 0.0, 0.0],
+                    ..Food::default()
                 })
                 .collect();
             let rocks: Vec<Rock> = (0..40)
@@ -1159,6 +1214,7 @@ mod tests {
             vy: 0.0,
             kind,
             shade: [0.0; 3],
+            ..Food::default()
         }
     }
 
@@ -1352,6 +1408,65 @@ mod tests {
         // A near item fills the rows above and below; a far one does not.
         assert!((at(&near, mid, 0) - 0.5).abs() > 0.1 && (at(&near, mid, 2) - 0.5).abs() > 0.1);
         assert!((at(&far, mid, 0) - 0.5).abs() < 1e-6 && (at(&far, mid, 1) - 0.5).abs() > 0.05);
+    }
+
+    #[test]
+    fn decoys_wear_the_other_pattern_and_keep_their_photo() {
+        // Pattern only: a decoy cat looks exactly like an honest cup.
+        let mut cfg = Config::at_level(27);
+        cfg.retina_noise = 0.0;
+        cfg.colour_jitter = 0.0;
+        cfg.photo_mix = 0.0;
+        let decoy = Food {
+            decoy: true,
+            ..item(108.0, 100.0, 0)
+        };
+        let cup = look(&cfg, vec![item(108.0, 100.0, 1)], vec![]);
+        assert_eq!(look(&cfg, vec![decoy.clone()], vec![]), cup);
+        // All photo: the decoy is just the cat again.
+        cfg.photo_mix = 1.0;
+        let cat = look(&cfg, vec![item(108.0, 100.0, 0)], vec![]);
+        assert_eq!(look(&cfg, vec![decoy], vec![]), cat);
+        // The ladder: decoys grow to half, then the photo takes over.
+        let swaps: Vec<f32> = (27..=31)
+            .map(|l| Config::at_level(l).pattern_swap)
+            .collect();
+        assert!(swaps.windows(2).all(|w| w[0] <= w[1]) && swaps[3] == 0.5);
+    }
+
+    #[test]
+    fn poison_wobbles_food_glides() {
+        let mut cfg = Config::at_level(36);
+        cfg.initial_population = 0;
+        cfg.min_population = 0;
+        let mut w = World::new(cfg, 4);
+        assert!(w
+            .food
+            .iter()
+            .all(|f| !f.still && (f.vx != 0.0 || f.vy != 0.0)));
+        let heading = |w: &World| -> Vec<(u8, f32)> {
+            w.food.iter().map(|f| (f.kind, f.vy.atan2(f.vx))).collect()
+        };
+        let mut turns = [0usize; 2];
+        for _ in 0..20 {
+            let before = heading(&w);
+            let n = w.food.len();
+            w.step();
+            // No eating (nobody alive), so items stay in place in the list.
+            assert_eq!(w.food.len().min(n), n.min(w.food.len()));
+            for ((k, a), (_, b)) in before.iter().zip(heading(&w)) {
+                if (a - b).abs() > 1e-4 && w.tick % 97 != 0 {
+                    turns[*k as usize] += 1;
+                }
+            }
+        }
+        assert_eq!(turns[0], 0, "food keeps its course");
+        assert!(turns[1] > 10, "poison wobbles: {turns:?}");
+        // Same grey at 36; half still at 32.
+        assert_eq!(w.cfg.colour_a, w.cfg.colour_b);
+        let w32 = World::new(Config::at_level(32), 4);
+        let still = w32.food.iter().filter(|f| f.still).count() as f32 / w32.food.len() as f32;
+        assert!((0.35..0.65).contains(&still), "{still}");
     }
 
     #[test]
