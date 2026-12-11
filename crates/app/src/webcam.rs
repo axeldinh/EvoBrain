@@ -1,4 +1,5 @@
-//! Live webcam frames on a background thread (macOS and Windows).
+//! Live webcam frames on a background thread (macOS, Windows, and the
+//! phone camera on Android, see `android_cam`).
 //!
 //! The thread keeps only the latest frame, scaled down to at most
 //! [`MAX_WIDTH`] pixels wide, as RGBA (for drawing) and grey (for the
@@ -10,7 +11,10 @@
 //! wall and one round object
 //! sliding left and right, dark–bright–dark for 5 s, then
 //! bright–dark–bright for 5 s (the two kinds of level 20).
-#![cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
+#![cfg_attr(
+    not(any(target_os = "macos", target_os = "windows", target_os = "android")),
+    allow(dead_code)
+)]
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,11 +40,11 @@ pub enum CamState {
     Unsupported,
 }
 
-struct Shared {
-    state: CamState,
-    frame: Option<CamFrame>,
+pub(crate) struct Shared {
+    pub(crate) state: CamState,
+    pub(crate) frame: Option<CamFrame>,
     /// Frames per second delivered by the camera.
-    fps: f32,
+    pub(crate) fps: f32,
 }
 
 pub struct Webcam {
@@ -57,6 +61,11 @@ impl Webcam {
             fps: 0.0,
         }));
         let stop = Arc::new(AtomicBool::new(false));
+        // Android: ask for the camera permission from this (main) thread.
+        #[cfg(target_os = "android")]
+        if !std::env::var("EVOBRAIN_FAKE_CAMERA").is_ok_and(|v| v != "0") {
+            crate::android_cam::request_permission();
+        }
         let (s, st) = (shared.clone(), stop.clone());
         std::thread::spawn(move || {
             let fake = std::env::var("EVOBRAIN_FAKE_CAMERA").is_ok_and(|v| v != "0");
@@ -234,7 +243,12 @@ fn run(shared: &Arc<Mutex<Shared>>, stop: &Arc<AtomicBool>) -> Result<(), CamSta
     Ok(())
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(target_os = "android")]
+fn run(shared: &Arc<Mutex<Shared>>, stop: &Arc<AtomicBool>) -> Result<(), CamState> {
+    crate::android_cam::run(shared, stop)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "android")))]
 fn run(_shared: &Arc<Mutex<Shared>>, _stop: &Arc<AtomicBool>) -> Result<(), CamState> {
     Err(CamState::Unsupported)
 }

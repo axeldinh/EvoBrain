@@ -6,6 +6,8 @@
 //! so the frame time goes to simulating. The world is saved automatically
 //! and resumed on the next launch.
 
+#[cfg(target_os = "android")]
+mod android_cam;
 mod share;
 mod webcam;
 
@@ -3172,7 +3174,7 @@ fn draw_camera(app: &mut App, r: Rect, u: f32) {
         webcam::CamState::Starting => "Starting the camera…".to_string(),
         webcam::CamState::Running => format!("Camera {cam_fps:.0} frames/s"),
         webcam::CamState::Failed(e) => format!("Camera: {e}"),
-        webcam::CamState::Unsupported => "The camera works on macOS and Windows for now".into(),
+        webcam::CamState::Unsupported => "The camera works on Android, macOS and Windows".into(),
     };
     txt_c(
         &fit(&status, small, false, w - u * 5.5),
