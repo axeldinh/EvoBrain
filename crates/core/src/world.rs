@@ -255,6 +255,9 @@ pub struct World {
     #[serde(default)]
     pub regrow_budget: f32,
     pub stats: Stats,
+    /// Auto level (`cfg.auto_level`): samples and decisions.
+    #[serde(default)]
+    pub auto: crate::auto::AutoLevel,
 }
 
 /// Uniform grid over item positions, rebuilt each tick.
@@ -359,6 +362,7 @@ impl World {
             next_id: 1,
             regrow_budget: 0.0,
             stats: Stats::default(),
+            auto: Default::default(),
         }
     }
 
@@ -378,6 +382,7 @@ impl World {
             next_id: 1,
             regrow_budget: 0.0,
             stats: Stats::default(),
+            auto: Default::default(),
         };
         w.fit_rocks();
         for _ in 0..w.cfg.initial_population {
@@ -736,11 +741,13 @@ impl World {
                     a.pending_reward += k; // hand-wired dopamine: "that was good"
                     a.ate_good += 1;
                     self.stats.window.ate_good += 1;
+                    self.auto.record_meal(true);
                 } else {
                     a.energy += k * cfg.poison_energy;
                     a.pending_reward -= k; // "that was bad"
                     a.ate_bad += 1;
                     self.stats.window.ate_bad += 1;
+                    self.auto.record_meal(false);
                 }
             }
         }
@@ -840,17 +847,59 @@ impl World {
                 self.spawn_copy(i);
             }
         }
+
+        // 7. Auto level.
+        if self.tick % crate::auto::PERIOD == 0 {
+            self.auto_level_sample();
+        }
+    }
+
+    /// Sample for the auto level and apply its decision (see `auto`).
+    fn auto_level_sample(&mut self) {
+        let edible = self
+            .food
+            .iter()
+            .filter(|f| f.kind == self.good_kind)
+            .count();
+        let poison = self.food.len() - edible;
+        let action = self.auto.sample(
+            self.tick,
+            &self.cfg,
+            self.agents.len(),
+            edible,
+            poison,
+            self.stats.reseeds,
+        );
+        let level = match action {
+            crate::auto::Action::Stay => return,
+            crate::auto::Action::Boost => {
+                crate::auto::boost(&mut self.cfg);
+                self.auto.boosted(self.tick);
+                return;
+            }
+            crate::auto::Action::Up(l) | crate::auto::Action::Down(l) => l,
+        };
+        self.cfg.apply_level(level);
+        self.fit_rocks();
+        self.auto.changed_to(level, self.tick);
     }
 
     /// Summary of the current population plus counters since the last call.
     pub fn snapshot(&mut self) -> Window {
-        self.stats.take_window(
+        let mut w = self.stats.take_window(
             self.tick,
             self.good_kind,
             &self.agents,
             &self.food,
             &self.cfg,
-        )
+        );
+        w.auto_level = self.cfg.auto_level;
+        w.auto_steps_up = self.auto.steps_up;
+        w.auto_steps_down = self.auto.steps_down;
+        w.auto_progress = self.auto.progress;
+        w.auto_boost = self.cfg.auto_boost;
+        w.auto_boosts = self.auto.boosts;
+        w
     }
 
     pub fn to_json(&self) -> String {

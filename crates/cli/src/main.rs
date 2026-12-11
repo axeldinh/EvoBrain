@@ -16,7 +16,8 @@
 //!
 //! `--save` writes a save file with the stats history, the same format as
 //! the app's `world.json`; `--load` reads both those and older bare worlds.
-//! `--set key=json` changes any config field, e.g. `--set retina_rows=3`.
+//! `--set key=json` changes any config field, e.g. `--set retina_rows=3`,
+//! or `--set auto_level=true` to raise the level by itself (see `auto`).
 //! `--photo-a FILE`, `--photo-b FILE`, `--panorama FILE` (run): your own
 //! photos for kind A and B items (centre square, 32×32 greys) and a 360°
 //! background (centre band, 360×60), kept in the world's config.
@@ -325,6 +326,8 @@ fn probe(args: &[String]) {
         }
         world.cfg = serde_json::from_value(cfg).unwrap_or_else(|e| die(&format!("--set: {e}")));
     }
+    // A probe holds the world still: the level never changes by itself.
+    world.cfg.auto_level = false;
     let ticks: u64 = arg(args, "--ticks")
         .map(|s| s.parse().unwrap_or_else(|_| die("bad ticks")))
         .unwrap_or(5000);

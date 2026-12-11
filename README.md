@@ -103,10 +103,11 @@ The genome does not list synapses. It holds rules for growing a brain:
   are fully random brains for fresh variety (setting *Random newcomers*).
   With nobody left alive, all newcomers are random.
 
-### Levels: a world that gets harder, by hand
+### Levels: a world that gets harder, by hand or by itself
 The **Level** button in the app (or `--level N` in the CLI) changes the
 world while the agents stay, so a lineage that copes with one level gets a
-chance at the next. Levels only change what things look like and how the
+chance at the next. Or turn on **Auto level** (below) and let the world
+raise it when the population is ready. Levels only change what things look like and how the
 world behaves; they never tell an agent what to do.
 
 | Level | World | What it takes |
@@ -204,6 +205,44 @@ Next steps towards real images: eye genes that work for
 1D and 2D, learning without dopamine, and an optional 2D eye (more rows).
 The full plan, up to segmenting objects on a phone or webcam image, is in
 [docs/vision-roadmap.md](docs/vision-roadmap.md).
+
+### Auto level
+**Settings › Auto level** (CLI: `--set auto_level=true`; off by default)
+raises the level by one when the population has settled, so a long run
+keeps getting harder without anyone touching the settings. Every 5000
+ticks the world takes a sample; it steps up when, over the last 100k
+ticks:
+
+- no newcomers were needed (the population feeds itself),
+- the population's size has settled (two halves within 15%),
+- selectivity is at least *Selectivity needed* (×2 by default),
+- and selectivity has stopped improving (less than +10%),
+
+after at least *Ticks per level* (200k by default) at the level. Then it
+watches the new level for 150k ticks: if the population needs newcomers or
+falls below 40% of what it was, it steps back down and waits twice as long
+before the next try (×4, ×8 after more failures). A smaller population at
+a harder level is expected and is not a collapse. Like a level change by
+hand, it only changes the world, and it depends only on the world's state,
+so runs stay reproducible. A level picked by hand resets its count.
+
+**Auto boost** (Settings › Auto boost; CLI `--set auto_boost=true`; off
+by default) helps the brains when the population is settled but stuck
+below *Selectivity needed* and no longer improving: neurons, synapses and
+spikes get 25% cheaper and food grows 25% faster (bigger brains pay off
+sooner, and bigger populations ride out bad luck), at most 3 times per
+level (brains at 42% of the price, food ×1.95). Each boost restarts the
+count, so the next one waits another *Ticks per level*. A new level, by
+hand or auto, starts again from its own settings. It works with or
+without Auto level.
+
+First run (level 1 from scratch, both on, 100k ticks per level): up to 2
+at 190k ticks, up to 3 at 380k, collapse (newcomers needed) and back to 2
+at 400k, up again at 590k after twice the wait. Level 3 then sits at
+selectivity ×1.3–×1.6, below the bar: three boosts at 720k, 840k and
+940k took the population from ~70 to ~210, and brains from ~43 to ~50
+neurons; selectivity had not moved yet at 1.2M (as by hand, level 3 is
+one to leave running).
 
 ### The levers (environment only)
 All in `Config` (`evobrain config` prints an editable file):
@@ -408,7 +447,7 @@ the simulation.
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, share of learning without reward, Hebbian mix, homeostasis and normalisation genes, childhood length and share of children, learning/growth/mutation-rate genes | Do brains learn within a lifetime, and from what? |
 | Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
 | Brains | genome length (genes vs neurons), receptive fields (share of hidden neurons fed by the eye, their width, light-and-dark ones), tiled layers, neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
-| Eyes | level, eye rows, share of sensors off the middle row, sheet rows, photos and panorama, one-pixel cue left (how much a single pixel still tells the kinds apart), sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
+| Eyes | level, auto level (steps up, back down, share of the way to the next step), auto boosts with food regrowth and neuron cost, eye rows, share of sensors off the middle row, sheet rows, photos and panorama, one-pixel cue left (how much a single pixel still tells the kinds apart), sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
 
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
 poison lying): ×1 means no preference. It is the number to watch, because
@@ -443,7 +482,8 @@ history), and every `--load` reads both that and older bare-world files,
 so a world from the phone can be probed or resumed on the laptop.
 
 ## Settings (in the app)
-The **Settings** tab lets you pick any level (1–9) and change the main
+The **Settings** tab lets you pick any level, switch Auto level and Auto
+boost on or off (the cards say what they are waiting for), and change the main
 numbers with − / + (hold to repeat): food regrowth, food amount and energy,
 poison, how often the edible kind swaps, max / min / starting agents, max age,
 speed, eye range, brain size limit, costs, and the world's size.
