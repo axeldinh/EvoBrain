@@ -356,8 +356,10 @@ only comes from outside. Light adaptation (on by default) shows each pixel
 relative to the band's mean, around the arena ground's grey, so a dark
 room and a bright one look alike.
 
-In the app, the **Camera** tab (macOS and Windows for now) lets a brain
-from your world watch your webcam: the selected agent, or the best eater.
+In the app, the **Camera** tab (Android, macOS and Windows) lets a brain
+from your world watch your camera (the phone's back camera on Android,
+through the NDK's Camera2 API; the app asks for the permission at first
+use): the selected agent, or the best eater.
 It shows the live frame with the brain's gaze on it, what its eye sees,
 which pixels its sensors fire on, camera and brain frames per second,
 spikes per frame, zoom and wheels, and two buttons, Good and Bad, that
