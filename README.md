@@ -147,6 +147,11 @@ world behaves; they never tell an agent what to do.
 | 34 Wobblers | light food glides; dark poison sways side to side as it drifts | brightness (or motion) |
 | 35 Faint wobblers | nearly the same grey | motion more than brightness |
 | 36 Only the wobble | the same grey: only the sway tells | comparing one tick with the next |
+| 37 Mouths | level 7's light food and dark poison, big still items; bites from afar, touching gives 60% | a mouth sheet |
+| 38 Neat bites | touching gives 40%; biting background costs | outlining, roughly |
+| 39 Mostly bites | touching gives 20% | outlining |
+| 40 Only bites | touching gives nothing | eating = outlining the item (segmentation) |
+| 41 Bites inside out | level 20's same-grey patterns, eaten by bites only | telling and outlining |
 
 On levels 9–31 food stays still (time to look before eating), poison costs
 60 energy instead of 25, and neurons, synapses and spikes cost a quarter
@@ -172,6 +177,21 @@ because a wanderer sweeps less ground than a glider and bumps into fewer
 agents.) At 36 both look exactly the same. Stats: accuracy on moving vs
 still items, drift speed, sway.
 
+**Mouths (37–41)**: a **mouth sheet** gene (`Role::Mouth`) is a row of
+neurons over a stretch of the eye, like a sensor sheet but as an output;
+it sits next to the sensor sheets on the brain sheet, in eye order. When a
+mouth neuron is busy (smoothed rate above 0.15), a bite takes its eye
+column. The target is the item filling the most columns of the middle
+row within 25 units; the bite takes IoU × what is left of it (bitten
+columns vs the item's columns: all of it for a perfect outline), and each
+bitten column that is not the item costs energy. Sloppy bites need many
+tries, so a neat outline pays: segmentation through eating. Touching
+still feeds at first, less at each level. Mouths appear by mutation in
+worlds where bites pay (and half of the random founders have one). Stats:
+IoU per bite (all, edible only), share of the item taken, background
+bitten, bites at nothing, share of food energy from bites, agents with a
+mouth, mouth neurons. The viewer shows the last bite over the retina.
+
 Levels 7–26 start the path towards camera images
 ([docs/vision-roadmap.md](docs/vision-roadmap.md)). The eyes see in
 greyscale: every pixel shows its brightness on all three channels, so
@@ -195,7 +215,7 @@ All in `Config` (`evobrain config` prints an editable file):
 | Neuron/synapse/spike costs | Small, efficient brains unless intelligence pays |
 | Food regrowth | Competition, carrying capacity |
 
-Presets: `level1` … `level36`, `forage` (= level 1) and `learn` (level 1
+Presets: `level1` … `level41`, `forage` (= level 1) and `learn` (level 1
 colours swapping every 2500 ticks).
 
 ## What happens (first runs, retina)

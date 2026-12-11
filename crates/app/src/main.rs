@@ -11,7 +11,8 @@ mod webcam;
 
 use evobrain_core::camera::{eye_height, Frame, Watcher};
 use evobrain_core::config::{
-    level_info, FIRST_GREY_LEVEL, FIRST_MOTION_LEVEL, FIRST_PHOTO_LEVEL, MAX_LEVEL,
+    level_info, FIRST_BITE_LEVEL, FIRST_GREY_LEVEL, FIRST_MOTION_LEVEL, FIRST_PHOTO_LEVEL,
+    MAX_LEVEL,
 };
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
@@ -794,6 +795,44 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![
                     s("speed", BLUE, |w| Some(w.food_speed)),
                     dashed("sway ÷10", AMBER, |w| Some(0.1 * w.wobble_b)),
+                ],
+            ),
+            chart(
+                "Bites",
+                "IoU of bites (bitten columns vs the item's); dashed: share of the item taken",
+                Percent,
+                vec![
+                    s("IoU", PINK, |w| w.bite_iou),
+                    s("IoU on food", GREEN, |w| w.good_bite_iou),
+                    dashed("item taken", BLUE, |w| w.bite_cover),
+                ],
+            ),
+            chart(
+                "Bitten background",
+                "Share of bitten columns that were not the item; dashed: bites at nothing",
+                Percent,
+                vec![
+                    s("background", RED, |w| w.bite_outside_share),
+                    dashed("at nothing", DIM, |w| w.air_bite_share),
+                ],
+            ),
+            chart(
+                "Eating by mouth",
+                "Share of food energy from bites; dashed: agents with a mouth, value of a touch",
+                Percent,
+                vec![
+                    s("by bites", PINK, |w| w.bite_energy_share),
+                    dashed("have a mouth", VIOLET, |w| Some(w.mouth_share)),
+                    dashed("touch value", DIM, |w| Some(w.contact_share)),
+                ],
+            ),
+            chart(
+                "Mouths",
+                "Bites per agent per 1000 ticks; dashed: mouth neurons per agent",
+                Number,
+                vec![
+                    s("bites", PINK, |w| Some(w.bites_per_agent)),
+                    dashed("mouth neurons", VIOLET, |w| Some(w.mean_mouth_neurons)),
                 ],
             ),
             chart(
@@ -2143,6 +2182,20 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
             }
         }
         draw_rectangle_lines(strip.x, strip.y, strip.w, strip.h, 1.0, alpha(TEXT, 0.2));
+        // The last bite, above the strip: the target's columns (outline)
+        // and the bitten ones (pink).
+        if let Some((bitten, object)) = &a.last_bite {
+            for p in 0..px.min(bitten.len()).min(object.len()) {
+                let bx = strip.x + p as f32 * pw;
+                let by = strip.y - u * 0.22;
+                if object[p] {
+                    draw_rectangle_lines(bx, by, pw - 1.0, u * 0.16, 1.0, TEXT);
+                }
+                if bitten[p] {
+                    draw_rectangle(bx + 1.0, by + 1.0, pw - 3.0, u * 0.16 - 2.0, PINK);
+                }
+            }
+        }
         for &(_, input) in &b.sensor_neurons {
             if let Some((p, c)) = input_pixel(input as usize) {
                 if p < eye.pixels() {
@@ -2287,6 +2340,7 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
             },
             Role::Sheet(c) => CH_COLOURS[(c as usize).min(2)],
             Role::Motor(_) => AMBER,
+            Role::Mouth => PINK,
             Role::Hidden => rgb(0xcbd5e1),
         };
         let q = p(i);
@@ -2297,7 +2351,10 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
         } else {
             draw_circle(q.x, q.y, nr, mix(base, CARD, 0.35));
         }
-        if matches!(role, Role::Motor(_) | Role::Sensor(_) | Role::Sheet(_)) {
+        if matches!(
+            role,
+            Role::Motor(_) | Role::Sensor(_) | Role::Sheet(_) | Role::Mouth
+        ) {
             draw_circle_lines(q.x, q.y, nr * 1.7, 1.5, base);
         }
     }
@@ -2311,6 +2368,7 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
         (CH_COLOURS[2], "blue pixel", true),
         (VIOLET, "hunger/taste", true),
         (AMBER, "wheel", true),
+        (PINK, "mouth", true),
         (rgb(0xcbd5e1), "hidden", false),
         (GREEN, "excites", false),
         (RED, "inhibits", false),
@@ -2755,11 +2813,12 @@ fn share_experiment(app: &mut App) {
 }
 
 /// Level paths shown as groups in the settings (title, first, last).
-const LEVEL_GROUPS: [(&str, u8, u8); 4] = [
+const LEVEL_GROUPS: [(&str, u8, u8); 5] = [
     ("Colour", 1, FIRST_GREY_LEVEL - 1),
     ("Greyscale", FIRST_GREY_LEVEL, FIRST_PHOTO_LEVEL - 1),
     ("Photos", FIRST_PHOTO_LEVEL, FIRST_MOTION_LEVEL - 1),
-    ("Motion", FIRST_MOTION_LEVEL, MAX_LEVEL),
+    ("Motion", FIRST_MOTION_LEVEL, FIRST_BITE_LEVEL - 1),
+    ("Mouths", FIRST_BITE_LEVEL, MAX_LEVEL),
 ];
 
 /// Draws a level in the list: number badge, name, and its one-line

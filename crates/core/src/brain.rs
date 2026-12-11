@@ -22,7 +22,7 @@
 //! after a meal of the other kind), so within a gap a weight only moves one
 //! way and clamping once at the end equals clamping every tick.
 
-use crate::genome::{sheet_neuron, Eye, Genome, Role, N_MOTORS};
+use crate::genome::{mouth_neuron, sheet_neuron, Eye, Genome, Role, N_MOTORS};
 use crate::rng::Rng;
 use serde::{Deserialize, Serialize};
 
@@ -143,6 +143,9 @@ pub struct Brain {
     /// (neuron, input it reads) for every sensor neuron.
     pub sensor_neurons: Vec<(u16, u16)>,
     pub motor_neurons: Vec<Vec<u16>>,
+    /// (neuron, eye column it bites) for every mouth neuron.
+    #[serde(default)]
+    pub mouth_neurons: Vec<(u16, u16)>,
     pub dopamine: f32,
     pub spikes_last_tick: u32,
     pub ticks: u32,
@@ -198,6 +201,7 @@ impl Brain {
     /// Grow a brain from a genome (development). `eye` = the retina's size,
     /// which sensor sheets need to find their pixels.
     pub fn develop(g: &Genome, eye: Eye, rng: &mut Rng) -> Brain {
+        let mut mouth_neurons = Vec::new();
         let mut ntype = Vec::new();
         let mut pos = Vec::new();
         let mut sensor_neurons = Vec::new();
@@ -215,6 +219,11 @@ impl Brain {
                         sensor_neurons.push((id, input as u16));
                         place
                     }
+                    Role::Mouth => {
+                        let (col, place) = mouth_neuron(t, k, eye);
+                        mouth_neurons.push((id, col as u16));
+                        place
+                    }
                     // Tiled: evenly along y (eye order), over ±2 spreads.
                     Role::Hidden if t.tiled => {
                         let f = (k as f32 + 0.5) / n as f32 - 0.5;
@@ -230,7 +239,7 @@ impl Brain {
                 match t.role {
                     Role::Sensor(s) => sensor_neurons.push((id, s)),
                     Role::Motor(m) => motor_neurons[m as usize].push(id),
-                    Role::Hidden | Role::Sheet(_) => {}
+                    Role::Hidden | Role::Sheet(_) | Role::Mouth => {}
                 }
             }
         }
@@ -289,6 +298,7 @@ impl Brain {
             out,
             sensor_neurons,
             motor_neurons,
+            mouth_neurons,
             dopamine: 0.0,
             spikes_last_tick: 0,
             ticks: 0,
@@ -309,6 +319,18 @@ impl Brain {
 
     pub fn len(&self) -> usize {
         self.ntype.len()
+    }
+
+    /// Mouth activity per eye column (`cols` columns): the highest smoothed
+    /// firing rate of the mouth neurons on that column, in [0,1].
+    pub fn mouth(&self, cols: usize, out: &mut Vec<f32>) {
+        out.clear();
+        out.resize(cols, 0.0);
+        for &(i, c) in &self.mouth_neurons {
+            if let Some(m) = out.get_mut(c as usize) {
+                *m = m.max(self.rate[i as usize]);
+            }
+        }
     }
 
     pub fn is_empty(&self) -> bool {

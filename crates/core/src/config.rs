@@ -75,6 +75,24 @@ pub struct Config {
     /// to bump into, and the kinds differ only in how they look moving.
     #[serde(default)]
     pub wobble_b: f32,
+    /// Bites (mouth sheets, see `genome::Role::Mouth`): 0 = off. Up to this
+    /// distance, a busy mouth bites the eye columns it covers; the item
+    /// filling most of the middle row's columns is the target, and the
+    /// bite pays food energy × IoU (bitten columns vs the item's columns),
+    /// or poison × the share of the item bitten. Each bitten column that
+    /// shows something else costs `bite_cost`.
+    #[serde(default)]
+    pub bite_range: f32,
+    #[serde(default)]
+    pub bite_cost: f32,
+    /// Smoothed firing rate above which a mouth neuron's column is bitten.
+    #[serde(default = "bite_threshold")]
+    pub bite_threshold: f32,
+    /// Share of the food's value (energy and dopamine) still given by
+    /// touching an item (eating as before): lowered step by step so the
+    /// mouth takes over.
+    #[serde(default = "one_f32")]
+    pub contact_share: f32,
     /// A 360° photo all around instead of the plain background.
     #[serde(default)]
     pub panorama: Option<String>,
@@ -176,6 +194,10 @@ impl Default for Config {
             pattern_swap: 0.0,
             moving_share: 1.0,
             wobble_b: 0.0,
+            bite_range: 0.0,
+            bite_cost: 0.0,
+            bite_threshold: 0.15,
+            contact_share: 1.0,
             custom_photos: Vec::new(),
             background: [0.05, 0.05, 0.08],
             greyscale: false,
@@ -216,7 +238,7 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 36;
+pub const MAX_LEVEL: u8 = 41;
 
 /// Ticks per sway of a wobbling item (see `Config::wobble_b`).
 pub const WOBBLE_PERIOD: f32 = 12.0;
@@ -224,6 +246,7 @@ pub const WOBBLE_PERIOD: f32 = 12.0;
 /// First level of the photo path, and of the motion path.
 pub const FIRST_PHOTO_LEVEL: u8 = 21;
 pub const FIRST_MOTION_LEVEL: u8 = 32;
+pub const FIRST_BITE_LEVEL: u8 = 37;
 
 /// First level of the greyscale path (towards camera images).
 pub const FIRST_GREY_LEVEL: u8 = 7;
@@ -326,9 +349,20 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
             "Faint wobblers",
             "Nearly the same grey: the sway tells more than the grey",
         ),
-        _ => (
+        36 => (
             "Only the wobble",
             "Same grey: only how they move tells them apart",
+        ),
+        37 => (
+            "Mouths",
+            "Light food, dark poison; bite from afar, or touch for 60%",
+        ),
+        38 => ("Neat bites", "Touching gives 40%; biting background costs"),
+        39 => ("Mostly bites", "Touching gives 20%"),
+        40 => ("Only bites", "Touching gives nothing: eat by outlining"),
+        _ => (
+            "Bites inside out",
+            "Level 20's same-grey patterns, eaten by bites only",
         ),
     }
 }
@@ -339,6 +373,10 @@ fn one_row() -> usize {
 
 fn one_f32() -> f32 {
     1.0
+}
+
+fn bite_threshold() -> f32 {
+    0.15
 }
 
 impl Config {
@@ -369,6 +407,10 @@ impl Config {
         self.pattern_swap = d.pattern_swap;
         self.moving_share = d.moving_share;
         self.wobble_b = d.wobble_b;
+        self.bite_range = d.bite_range;
+        self.bite_cost = d.bite_cost;
+        self.bite_threshold = d.bite_threshold;
+        self.contact_share = d.contact_share;
         self.item_radius = d.item_radius;
         self.retina_noise = d.retina_noise;
         self.rock_count = d.rock_count;
@@ -447,6 +489,10 @@ impl Config {
                 // Rim brightness that gives the spotted kind the plain kind's
                 // average grey.
                 let same_average = PLAIN / (1.0 - width * (1.0 - dark));
+                if level >= FIRST_BITE_LEVEL {
+                    self.apply_bite_level(level);
+                    return;
+                }
                 if level >= FIRST_MOTION_LEVEL {
                     self.apply_motion_level(level);
                     return;
@@ -594,6 +640,39 @@ impl Config {
             self.colour_b = [b; 3];
             self.wobble_b = 2.5;
         }
+    }
+
+    /// Levels 37–41: mouths (segmentation through eating, 1D). Big still
+    /// items, light food and dark poison as on level 7 (37–40), then level
+    /// 20's same-grey patterns (41). A bite takes IoU × what is left of the
+    /// item, so the best bite takes exactly the columns the item fills (all
+    /// at once); sloppy bites need many tries and pay for the background
+    /// they bite each time. Touching still feeds at
+    /// first (60% on 37, then 40%, 20%, nothing) and biting
+    /// background costs from 38 on: staged, so lineages never have to jump.
+    fn apply_bite_level(&mut self, level: u8) {
+        if level >= 41 {
+            self.apply_inside_out_level(20);
+            self.poison_energy = -45.0;
+        } else {
+            self.apply_grey_level(7);
+            let d = Config::default();
+            self.food_speed = 0.0;
+            self.item_radius = 6.0;
+            self.neuron_cost = d.neuron_cost * 0.25;
+            self.synapse_cost = d.synapse_cost * 0.25;
+            self.spike_cost = d.spike_cost * 0.25;
+        }
+        self.food_regrowth = 2.0 * Config::default().food_regrowth;
+        self.bite_range = 25.0;
+        let (contact, cost) = match level {
+            37 => (0.6, 0.0),
+            38 => (0.4, 0.1),
+            39 => (0.2, 0.25),
+            _ => (0.0, 0.5),
+        };
+        self.contact_share = contact;
+        self.bite_cost = cost;
     }
 
     /// A photo by name: the world's own first, then the built-in ones.
