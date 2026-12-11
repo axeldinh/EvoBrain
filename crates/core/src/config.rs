@@ -164,6 +164,24 @@ pub struct Config {
     pub structural_period: u32,
     /// Dopamine decay per tick (0..1).
     pub dopamine_decay: f32,
+
+    // --- Auto level (see `auto`) ---
+    /// Raise the level by itself once the population has settled (and step
+    /// back down if the new level makes it collapse).
+    #[serde(default)]
+    pub auto_level: bool,
+    /// When the population is settled but stuck below
+    /// `auto_min_selectivity`, make brains cheaper and food more plentiful
+    /// (see `auto::boost`), up to 3 times per level.
+    #[serde(default)]
+    pub auto_boost: bool,
+    /// Selectivity the population needs before the level goes up.
+    #[serde(default = "auto_min_selectivity")]
+    pub auto_min_selectivity: f32,
+    /// Fewest ticks at a level before it goes up (doubled after each failed
+    /// try at that level).
+    #[serde(default = "auto_min_ticks")]
+    pub auto_min_ticks: u64,
 }
 
 impl Default for Config {
@@ -234,6 +252,11 @@ impl Default for Config {
 
             structural_period: 50,
             dopamine_decay: 0.97,
+
+            auto_level: false,
+            auto_boost: false,
+            auto_min_selectivity: auto_min_selectivity(),
+            auto_min_ticks: auto_min_ticks(),
         }
     }
 }
@@ -377,6 +400,14 @@ fn one_f32() -> f32 {
 
 fn bite_threshold() -> f32 {
     0.15
+}
+
+fn auto_min_selectivity() -> f32 {
+    2.0
+}
+
+fn auto_min_ticks() -> u64 {
+    200_000
 }
 
 impl Config {

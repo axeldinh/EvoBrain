@@ -11,6 +11,7 @@ mod android_cam;
 mod share;
 mod webcam;
 
+use evobrain_core::auto::MAX_BOOSTS;
 use evobrain_core::camera::{eye_height, Frame, Watcher};
 use evobrain_core::config::{
     level_info, FIRST_BITE_LEVEL, FIRST_GREY_LEVEL, FIRST_MOTION_LEVEL, FIRST_PHOTO_LEVEL,
@@ -708,6 +709,42 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 })],
             ),
             chart(
+                "Auto level",
+                "Settings › Auto level: steps up, and back down after a collapse",
+                Count,
+                vec![
+                    s("up", GREEN, |w| Some(w.auto_steps_up as f32)),
+                    s("back down", RED, |w| Some(w.auto_steps_down as f32)),
+                ],
+            ),
+            chart(
+                "Auto boost",
+                "Boosts so far: cheaper brains and more food when stuck",
+                Count,
+                vec![s("boosts", VIOLET, |w| Some(w.auto_boosts as f32))],
+            ),
+            chart(
+                "Auto boost: settings now",
+                "Food regrowth and neuron cost (×1000), boosted or not",
+                Number,
+                vec![
+                    s("food regrowth", GREEN, |w| {
+                        (w.food_regrowth > 0.0).then_some(w.food_regrowth)
+                    }),
+                    s("neuron cost ×1000", PINK, |w| {
+                        (w.neuron_cost > 0.0).then_some(w.neuron_cost * 1000.0)
+                    }),
+                ],
+            ),
+            chart(
+                "Auto level: next step",
+                "Time at the level and samples gathered before it may go up",
+                Percent,
+                vec![s("ready", AMBER, |w| {
+                    w.auto_level.then_some(w.auto_progress)
+                })],
+            ),
+            chart(
                 "Sensor neurons",
                 "Neurons reading a world value, and different pixels read",
                 Number,
@@ -1363,6 +1400,8 @@ impl App {
             _ => 0.025,
         };
         let mut done = 0u32;
+        let level_before = self.world.cfg.level;
+        let boosts_before = self.world.auto.boosts;
         loop {
             if steps != 0 && done >= steps {
                 break;
@@ -1384,6 +1423,32 @@ impl App {
                     });
                 }
             }
+        }
+        // The auto level moved: new worlds follow, and say so.
+        let level = self.world.cfg.level;
+        if level != level_before {
+            self.next.apply_level(level);
+            self.save_settings();
+            let (name, _) = level_info(level);
+            let how = if level > level_before {
+                "settled, up to"
+            } else {
+                "collapse, back to"
+            };
+            self.toast(&format!("Auto level: {how} level {level} · {name}"));
+        }
+        // An auto boost: the settings page shows the new values.
+        if self.world.auto.boosts != boosts_before && level == level_before {
+            let c = &self.world.cfg;
+            self.next.neuron_cost = c.neuron_cost;
+            self.next.synapse_cost = c.synapse_cost;
+            self.next.spike_cost = c.spike_cost;
+            self.next.food_regrowth = c.food_regrowth;
+            self.save_settings();
+            self.toast(&format!(
+                "Auto boost {} of {MAX_BOOSTS}: brains 25% cheaper, food +25%",
+                self.world.auto.boosts_here
+            ));
         }
         let fps = 1.0 / get_frame_time().max(1e-3);
         self.steps_per_sec = 0.9 * self.steps_per_sec + 0.1 * done as f32 * fps;
@@ -2712,6 +2777,33 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
             ],
         ),
         (
+            "Auto level and boost",
+            vec![
+                Field {
+                    name: "Selectivity needed",
+                    hint: "Above it auto level goes up; below it, if stuck, auto boost helps",
+                    step: 0.5,
+                    min: 1.0,
+                    max: 10.0,
+                    live: true,
+                    whole: false,
+                    get: |c| c.auto_min_selectivity,
+                    set: |c, v| c.auto_min_selectivity = v,
+                },
+                Field {
+                    name: "Ticks per level (min)",
+                    hint: "Fewest ticks at a level before auto goes up; doubled after a failed try",
+                    step: 50_000.0,
+                    min: 50_000.0,
+                    max: 5_000_000.0,
+                    live: true,
+                    whole: true,
+                    get: |c| c.auto_min_ticks as f32,
+                    set: |c, v| c.auto_min_ticks = v as u64,
+                },
+            ],
+        ),
+        (
             "World",
             vec![
                 Field {
@@ -2873,6 +2965,39 @@ fn level_row(r: Rect, n: u8, active: bool, u: f32) {
     );
 }
 
+/// A settings card with a name, a hint and an On / Off button. True when
+/// the button was pressed.
+fn toggle_card(card: Rect, name: &str, hint: &str, on: bool, u: f32, taken: &mut bool) -> bool {
+    let pad = u * 0.7;
+    let (name_s, hint_s) = (u * 0.7, u * 0.55);
+    rrect(card, u * 0.4, CARD);
+    let tw = u * 4.4;
+    let tog = Rect::new(
+        card.x + card.w - pad * 0.6 - tw,
+        card.y + (card.h - u * 2.1) / 2.0,
+        tw,
+        u * 2.1,
+    );
+    let text_max = tog.x - card.x - pad * 1.5;
+    txt_c(
+        &fit(name, name_s, true, text_max),
+        card.x + pad,
+        card.y + card.h * 0.36,
+        name_s,
+        TEXT,
+        true,
+    );
+    txt_c(
+        &fit(hint, hint_s, false, text_max),
+        card.x + pad,
+        card.y + card.h * 0.7,
+        hint_s,
+        DIM,
+        false,
+    );
+    press_button(tog, if on { "On" } else { "Off" }, name_s, on, taken)
+}
+
 fn draw_settings(app: &mut App, r: Rect, u: f32) {
     let groups = settings_fields();
     let gap = u * 0.5;
@@ -2939,6 +3064,53 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
         false,
     );
     y += hint_s * 1.6;
+
+    // Auto level and auto boost: on / off, and what they are waiting for.
+    let status = app.world.auto.describe(&app.world.cfg);
+    let on = app.world.cfg.auto_level;
+    let off_hint = "Goes up once the population settles; back down if it collapses";
+    if toggle_card(
+        Rect::new(x0, y, w, u * 3.0),
+        "Auto level",
+        if on { &status } else { off_hint },
+        on,
+        u,
+        &mut taken,
+    ) {
+        app.world.cfg.auto_level = !on;
+        app.next.auto_level = !on;
+        app.save_settings();
+        app.toast(if on {
+            "Auto level off: the level changes only by hand"
+        } else {
+            "Auto level on: it goes up once the population settles"
+        });
+    }
+    y += u * 3.0 + gap * 0.6;
+    let on = app.world.cfg.auto_boost;
+    let boost_hint = format!(
+        "Stuck below ×{:.1}: brains cheaper, more food · {} of {MAX_BOOSTS} here",
+        app.world.cfg.auto_min_selectivity, app.world.auto.boosts_here
+    );
+    if toggle_card(
+        Rect::new(x0, y, w, u * 3.0),
+        "Auto boost",
+        &boost_hint,
+        on,
+        u,
+        &mut taken,
+    ) {
+        app.world.cfg.auto_boost = !on;
+        app.next.auto_boost = !on;
+        app.save_settings();
+        app.toast(if on {
+            "Auto boost off"
+        } else {
+            "Auto boost on: helps brains when they are stuck"
+        });
+    }
+    y += u * 3.0 + gap * 1.2;
+
     // One tappable row per level (number, name, description), grouped by
     // path; two columns when the panel is wide.
     if let Some((_, p0)) = app.level_press {
@@ -3091,6 +3263,8 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
         }
         app.world.cfg.max_population = app.next.max_population;
         app.world.cfg.min_population = app.next.min_population;
+        app.world.cfg.auto_level = app.next.auto_level;
+        app.world.cfg.auto_boost = app.next.auto_boost;
         app.save_settings();
         app.toast("Settings back to defaults");
     }

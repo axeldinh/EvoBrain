@@ -168,6 +168,17 @@ pub fn build(world: &World, history: &[Window], source: &str, unix_secs: u64) ->
         world.cfg.reseed_random_share * 100.0,
         world.stats.level_changes
     );
+    let _ = writeln!(
+        s,
+        "- Auto level: {} · steps up {} · back down {} · auto boost: {} ({} so far, {} at this level) · {}",
+        if cfg.auto_level { "on" } else { "off" },
+        world.auto.steps_up,
+        world.auto.steps_down,
+        if cfg.auto_boost { "on" } else { "off" },
+        world.auto.boosts,
+        world.auto.boosts_here,
+        world.auto.describe(cfg)
+    );
     if let Some(w) = history.last() {
         let _ = writeln!(
             s,

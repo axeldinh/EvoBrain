@@ -277,6 +277,24 @@ pub struct Window {
     /// Mean rows of a sensor sheet (the gene; only rows the eye has count).
     #[serde(default)]
     pub mean_sheet_rows: f32,
+    /// Auto level: on or off, steps up and back down so far (cumulative),
+    /// and the share of the way to the next step (see `auto`).
+    #[serde(default)]
+    pub auto_level: bool,
+    #[serde(default)]
+    pub auto_steps_up: u64,
+    #[serde(default)]
+    pub auto_steps_down: u64,
+    #[serde(default)]
+    pub auto_progress: f32,
+    /// Auto boost on, boosts so far (cumulative), and the food regrowth
+    /// setting now (boosts raise it; the brain costs are in `neuron_cost`).
+    #[serde(default)]
+    pub auto_boost: bool,
+    #[serde(default)]
+    pub auto_boosts: u64,
+    #[serde(default)]
+    pub food_regrowth: f32,
     /// Retina pixels covered by an eye patch (probes).
     #[serde(default)]
     pub blind_pixels: usize,
@@ -438,11 +456,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share,eye_items_checked,eye_items_drawn,decoy_accuracy,honest_accuracy,moving_accuracy,still_accuracy,pattern_swap,wobble_b,food_speed,moving_share,bites_per_agent,air_bite_share,bite_iou,good_bite_iou,bite_cover,bite_outside_share,bite_energy_share,mouth_share,mean_mouth_neurons,contact_share,bite_cost";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share,eye_items_checked,eye_items_drawn,decoy_accuracy,honest_accuracy,moving_accuracy,still_accuracy,pattern_swap,wobble_b,food_speed,moving_share,bites_per_agent,air_bite_share,bite_iou,good_bite_iou,bite_cover,bite_outside_share,bite_energy_share,mouth_share,mean_mouth_neurons,contact_share,bite_cost,auto_level,auto_steps_up,auto_steps_down,auto_progress,auto_boost,auto_boosts,food_regrowth";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2},{:.4},{:.4},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.4}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2},{:.4},{:.4},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{},{},{},{:.3},{},{},{:.3}",
             self.tick,
             self.population,
             self.good_colour,
@@ -542,6 +560,13 @@ impl Window {
             self.mean_mouth_neurons,
             self.contact_share,
             self.bite_cost,
+            self.auto_level as u8,
+            self.auto_steps_up,
+            self.auto_steps_down,
+            self.auto_progress,
+            self.auto_boost as u8,
+            self.auto_boosts,
+            self.food_regrowth,
         )
     }
 }
@@ -878,6 +903,13 @@ impl Stats {
             panorama: cfg.panorama.as_deref().and_then(|n| cfg.photo(n)).is_some(),
             reseed_copies: self.reseed_copies - self.reseed_copies_at_last_window,
             reseed_random_share: cfg.reseed_random_share,
+            auto_level: cfg.auto_level,
+            auto_steps_up: 0,
+            auto_steps_down: 0,
+            auto_progress: 0.0,
+            auto_boost: cfg.auto_boost,
+            auto_boosts: 0,
+            food_regrowth: cfg.food_regrowth,
             off_middle_share: share(off_middle as u64, (sensors - body) as u64).unwrap_or(0.0),
             mean_sheet_rows: if sheets > 0 {
                 sheet_rows as f32 / sheets as f32
