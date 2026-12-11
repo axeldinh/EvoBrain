@@ -628,6 +628,15 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 ],
             ),
             chart(
+                "Eye work",
+                "Items the eye checks per agent per tick; dashed: items it draws",
+                Number,
+                vec![
+                    s("checked", BLUE, |w| Some(w.eye_items_checked)),
+                    dashed("drawn", FAINT, |w| Some(w.eye_items_drawn)),
+                ],
+            ),
+            chart(
                 "Genome length",
                 "Genes (neuron types + wiring rules) vs neurons they grow",
                 Number,

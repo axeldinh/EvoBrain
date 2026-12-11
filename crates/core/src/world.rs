@@ -151,6 +151,12 @@ pub struct Agent {
     /// Every world value seen on the last tick (body inputs, then the
     /// retina, see `genome::input_name`).
     pub last_sensors: Vec<f32>,
+    /// Eye work in this life: items checked (near the view) and items
+    /// drawn (in view, nearer than what was there), for the stats.
+    #[serde(default)]
+    pub eye_checked: u64,
+    #[serde(default)]
+    pub eye_drawn: u64,
 }
 
 /// Radians per tick a child turns while it looks around.
@@ -203,6 +209,25 @@ impl FoodGrid {
             cols,
             rows,
             cells,
+        }
+    }
+
+    /// Visit indices in the cells overlapping the box [x0, x1] × [y0, y1]
+    /// (world units, may run past the edges: toroidal wrap-around; each
+    /// cell at most once).
+    fn in_box(&self, x0: f32, y0: f32, x1: f32, y1: f32, mut f: impl FnMut(u32)) {
+        let c0 = (x0 / self.cell).floor() as i64;
+        let r0 = (y0 / self.cell).floor() as i64;
+        let span_x = ((x1 / self.cell).floor() as i64 - c0 + 1).clamp(0, self.cols as i64);
+        let span_y = ((y1 / self.cell).floor() as i64 - r0 + 1).clamp(0, self.rows as i64);
+        for dy in 0..span_y {
+            let r = (r0 + dy).rem_euclid(self.rows as i64) as usize;
+            for dx in 0..span_x {
+                let c = (c0 + dx).rem_euclid(self.cols as i64) as usize;
+                for &i in &self.cells[r * self.cols + c] {
+                    f(i);
+                }
+            }
         }
     }
 
@@ -403,6 +428,8 @@ impl World {
             ate_bad: 0,
             children: 0,
             last_sensors: Vec::new(),
+            eye_checked: 0,
+            eye_drawn: 0,
         });
     }
 
@@ -684,7 +711,9 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
     s[0] = (1.0 - a.energy / cfg.max_energy).clamp(0.0, 1.0);
     s[1] = a.taste[0];
     s[2] = a.taste[1];
-    render_retina(a.x, a.y, a.heading, scene, cfg, eye, &mut s[N_BODY..]);
+    let (checked, drawn) = render_retina(a.x, a.y, a.heading, scene, cfg, eye, &mut s[N_BODY..]);
+    a.eye_checked += checked as u64;
+    a.eye_drawn += drawn as u64;
     for &p in &cfg.blind_pixels {
         let i = N_BODY + p as usize * 3;
         if let Some(px) = s.get_mut(i..i + 3) {
@@ -707,6 +736,40 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
     }
 }
 
+/// Bounding box of the eye's view (a wedge of `half` each side of
+/// `heading`, `range` long), grown by `grow`: every item the eye can see has
+/// its centre inside it.
+fn view_box(
+    x: f32,
+    y: f32,
+    heading: f32,
+    half: f32,
+    range: f32,
+    grow: f32,
+) -> (f32, f32, f32, f32) {
+    let reach = range + grow;
+    if half >= PI {
+        return (x - reach, y - reach, x + reach, y + reach);
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+    let mut add = |a: f32| {
+        let (s, c) = a.sin_cos();
+        x0 = x0.min(range * c);
+        x1 = x1.max(range * c);
+        y0 = y0.min(range * s);
+        y1 = y1.max(range * s);
+    };
+    add(heading - half);
+    add(heading + half);
+    for q in 0..4 {
+        let a = q as f32 * PI / 2.0;
+        if angle_diff(a - heading).abs() <= half {
+            add(a);
+        }
+    }
+    (x + x0 - grow, y + y0 - grow, x + x1 + grow, y + y1 + grow)
+}
+
 /// A 1D colour camera: `out.len() / 3` pixels from left to right, red,
 /// green, blue each. Every item is a disc: near ones look big and bright,
 /// far ones small and dim, and a near one hides what is behind it.
@@ -726,36 +789,62 @@ fn render_retina(
     cfg: &Config,
     eye: Eye,
     out: &mut [f32],
-) {
+) -> (u32, u32) {
+    render_retina_scan(x, y, heading, scene, cfg, eye, out, false)
+}
+
+/// [`render_retina`]; `scan_all` = check every item in range, without the
+/// view box and the quick cull (same picture, slower: for tests).
+#[allow(clippy::too_many_arguments)]
+fn render_retina_scan(
+    x: f32,
+    y: f32,
+    heading: f32,
+    scene: &Scene,
+    cfg: &Config,
+    eye: Eye,
+    out: &mut [f32],
+    scan_all: bool,
+) -> (u32, u32) {
     let px = eye.cols.min(MAX_RAYS / SUB_RAYS);
     let n = px * SUB_RAYS;
     if n == 0 {
-        return;
+        return (0, 0);
     }
+    let (mut checked, mut drawn) = (0u32, 0u32);
     let half = cfg.eye_half_fov;
     let step = 2.0 * half / n as f32;
     let range = cfg.eye_range;
     let bg = cfg.background;
-    let mut depth = [f32::INFINITY; MAX_RAYS];
     // Nearest hit per ray: (u = angle from the item's centre / its angular
     // radius, angular radius, rim colour, spot colour, photo, brightness),
     // colours already faded.
     // (The photo is the item's kind: 0 = A, 1 = B, if that kind has one.)
     type Hit = (f32, f32, [f32; 3], Option<[f32; 3]>, Option<u8>, f32);
+    let mut depth = [f32::INFINITY; MAX_RAYS];
     let mut hit: [Option<Hit>; MAX_RAYS] = [None; MAX_RAYS];
     let photos: [Option<&Photo>; 2] = [
         cfg.photo_a.as_deref().and_then(|n| cfg.photo(n)),
         cfg.photo_b.as_deref().and_then(|n| cfg.photo(n)),
     ];
     let panorama = cfg.panorama.as_deref().and_then(|n| cfg.photo(n));
+    let (sh, ch) = heading.sin_cos();
+    let cos_half = half.cos();
 
     // Ray k looks at angle half - (k + 0.5) * step: k = 0 is the far left.
+    // `look` gives the item's colours; it is called only for items in view.
     let mut draw =
-        |ox: f32, oy: f32, r: f32, colour: [f32; 3], core: Option<[f32; 3]>, photo: Option<u8>| {
+        |ox: f32, oy: f32, r: f32, look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>)| {
+            checked += 1;
             let dx = wrap_delta(ox - x, cfg.width);
             let dy = wrap_delta(oy - y, cfg.height);
             let d = (dx * dx + dy * dy).sqrt();
             if d > range || d < 1e-3 {
+                return;
+            }
+            // Cheap cull before atan2/asin: clearly outside the field of view
+            // (conservative: an item it keeps can still fail the exact test).
+            if !scan_all && dx * ch + dy * sh < d * cos_half - 1.6 * r {
                 return;
             }
             let w = if r >= d { PI / 2.0 } else { (r / d).asin() };
@@ -769,6 +858,11 @@ fn render_retina(
             }
             let k0 = ((half - (rel + w)) / step - 0.5).ceil().max(0.0) as usize;
             let k1 = (k1f.floor() as usize).min(n - 1);
+            if k0 > k1 || (k0..=k1).all(|k| d >= depth[k]) {
+                return;
+            }
+            drawn += 1;
+            let (colour, core, photo) = look();
             let bright = 1.0 - 0.6 * d / range;
             let fade = |c: [f32; 3]| -> [f32; 3] {
                 if cfg.fade_to_background {
@@ -787,21 +881,30 @@ fn render_retina(
                 hit[k] = Some(((theta - rel) / w, w, rim, spot, photo, bright));
             }
         };
-    let reach = range + cfg.rock_radius.max(cfg.item_radius);
-    scene.food_grid.around(x, y, reach, |i| {
+    // Only cells near the field of view: the box around the view's wedge,
+    // grown by the biggest radius.
+    let grow = cfg.rock_radius.max(cfg.item_radius);
+    let (bx0, by0, bx1, by1) = if scan_all {
+        let reach = range + grow;
+        (x - reach, y - reach, x + reach, y + reach)
+    } else {
+        view_box(x, y, heading, half, range, grow)
+    };
+    scene.food_grid.in_box(bx0, by0, bx1, by1, |i| {
         let f = &scene.food[i as usize];
-        draw(
-            f.x,
-            f.y,
-            cfg.item_radius,
-            food_colour(cfg, f),
-            core_colour(cfg, f),
-            photos[f.kind.min(1) as usize].map(|_| f.kind.min(1)),
-        );
+        draw(f.x, f.y, cfg.item_radius, &|| {
+            (
+                food_colour(cfg, f),
+                core_colour(cfg, f),
+                photos[f.kind.min(1) as usize].map(|_| f.kind.min(1)),
+            )
+        });
     });
-    scene.rock_grid.around(x, y, reach, |i| {
+    scene.rock_grid.in_box(bx0, by0, bx1, by1, |i| {
         let r = &scene.rocks[i as usize];
-        draw(r.x, r.y, cfg.rock_radius, rock_colour(cfg, r), None, None);
+        draw(r.x, r.y, cfg.rock_radius, &|| {
+            (rock_colour(cfg, r), None, None)
+        });
     });
     let pix_angle = 2.0 * half / px as f32;
     let cw2 = cfg.core_width * cfg.core_width;
@@ -887,11 +990,72 @@ fn render_retina(
             }
         }
     }
+    (checked, drawn)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn view_box_sees_the_same() {
+        let mut rng = Rng::new(5);
+        for level in [1u8, 20] {
+            let mut cfg = Config::at_level(level);
+            cfg.retina_rows = 3;
+            let food: Vec<Food> = (0..400)
+                .map(|_| Food {
+                    x: rng.range(0.0, cfg.width),
+                    y: rng.range(0.0, cfg.height),
+                    vx: 0.0,
+                    vy: 0.0,
+                    kind: rng.below(2) as u8,
+                    shade: [rng.range(-1.0, 1.0), 0.0, 0.0],
+                })
+                .collect();
+            let rocks: Vec<Rock> = (0..40)
+                .map(|_| Rock {
+                    x: rng.range(0.0, cfg.width),
+                    y: rng.range(0.0, cfg.height),
+                    shade: [0.0; 3],
+                })
+                .collect();
+            let cell = cfg.eye_range / 3.0;
+            let fg = FoodGrid::build(food.iter().map(|f| (f.x, f.y)), cfg.width, cfg.height, cell);
+            let rg = FoodGrid::build(
+                rocks.iter().map(|r| (r.x, r.y)),
+                cfg.width,
+                cfg.height,
+                cell,
+            );
+            let scene = Scene {
+                food: &food,
+                rocks: &rocks,
+                food_grid: &fg,
+                rock_grid: &rg,
+            };
+            let eye = Eye::new(cfg.retina_pixels.min(MAX_RAYS / SUB_RAYS), cfg.retina_rows);
+            let mut fewer = 0;
+            for half in [0.3f32, 1.05, 2.0, 3.5] {
+                cfg.eye_half_fov = half;
+                for _ in 0..300 {
+                    let (x, y, h) = (
+                        rng.range(0.0, cfg.width),
+                        rng.range(0.0, cfg.height),
+                        rng.range(-7.0, 7.0),
+                    );
+                    let mut a = vec![0.0; eye.pixels() * 3];
+                    let mut b = a.clone();
+                    let (ca, da) = render_retina_scan(x, y, h, &scene, &cfg, eye, &mut a, false);
+                    let (cb, db) = render_retina_scan(x, y, h, &scene, &cfg, eye, &mut b, true);
+                    assert_eq!(a, b, "level {level}, half {half}");
+                    assert!(ca <= cb && da <= db);
+                    fewer += (ca < cb) as u32;
+                }
+            }
+            assert!(fewer > 500, "the view box should skip items ({fewer})");
+        }
+    }
 
     #[test]
     fn same_seed_same_history() {
@@ -958,6 +1122,8 @@ mod tests {
             ate_bad: 0,
             children: 0,
             last_sensors: Vec::new(),
+            eye_checked: 0,
+            eye_drawn: 0,
         }
     }
 

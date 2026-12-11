@@ -402,40 +402,54 @@ impl Brain {
             self.input[i as usize] += self.gain[i as usize] * x;
         }
 
-        // 2. Membrane update and spikes.
+        // 2. Membrane update and spikes (one pass over parallel arrays).
         self.fired.clear();
-        for i in 0..n {
-            if self.refr[i] > 0 {
-                self.refr[i] -= 1;
-                self.v[i] = 0.0;
-                self.spiked[i] = false;
+        let homeo_plus = g.homeo_plus;
+        let cells = self
+            .v
+            .iter_mut()
+            .zip(self.refr.iter_mut())
+            .zip(self.spiked.iter_mut())
+            .zip(self.theta.iter_mut())
+            .zip(self.input.iter_mut())
+            .zip(self.decay.iter())
+            .zip(self.noise.iter())
+            .zip(self.thr.iter())
+            .zip(self.refractory.iter());
+        for (
+            i,
+            ((((((((v, refr), spiked), theta), input), &decay), &noise), &thr0), &refractory),
+        ) in cells.enumerate()
+        {
+            let inp = std::mem::take(input);
+            if *refr > 0 {
+                *refr -= 1;
+                *v = 0.0;
+                *spiked = false;
                 continue;
             }
-            let mut v = self.v[i] * self.decay[i] + self.input[i];
-            if self.noise[i] > 0.0 {
-                v += self.noise[i] * rng.normal();
+            let mut nv = *v * decay + inp;
+            if noise > 0.0 {
+                nv += noise * rng.normal_fast();
             }
-            let thr = self.thr[i] + self.theta[i];
+            let thr = thr0 + *theta;
             if homeo {
-                self.theta[i] *= theta_decay;
+                *theta *= theta_decay;
             }
-            if v >= thr {
-                self.spiked[i] = true;
-                self.v[i] = 0.0;
-                self.refr[i] = self.refractory[i];
+            if nv >= thr {
+                *spiked = true;
+                *v = 0.0;
+                *refr = refractory;
                 self.fired.push(i as u16);
                 if homeo {
-                    self.theta[i] += g.homeo_plus;
+                    *theta += homeo_plus;
                 }
             } else {
-                self.spiked[i] = false;
-                self.v[i] = v.max(-thr);
+                *spiked = false;
+                *v = nv.max(-thr);
             }
         }
         self.spikes_last_tick = self.fired.len() as u32;
-        for x in self.input.iter_mut() {
-            *x = 0.0;
-        }
     }
 
     /// Step 3, spike delivery and three-factor STDP, on every synapse
