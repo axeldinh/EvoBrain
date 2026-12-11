@@ -408,6 +408,32 @@ at level 1. The neuron loop is one pass over parallel arrays with
 table-based noise: `bench` lazy 11.2k → 13.8k ticks/s. New stats: *Eye
 work* (items checked and drawn per agent per tick).
 
+**M8, decoys (Dec 2026).** Levels 27–31 keep 60% photo but let a growing
+share of items wear the other kind's pattern (their photo stays their
+own: 10%, 25%, 40%, 50%, then 80% photo at 50%), so the pattern becomes
+unreliable while it is still visible. Stats: accuracy on decoys vs
+honest items. From scratch at level 30 (photo only, 800k ticks) a
+population sustains itself (poison 35 < food 50) but stays at chance.
+The intended test, lineage B from level 20 through 27–31, needs a
+level-20 population: two new ladders from level 7 (300k ticks per level)
+died at levels 12–13.
+
+**M5, motion (Dec 2026).** Levels 32–33: level 20's items drifting (half,
+then all; stats: accuracy on moving vs still items). 34–36: food glides,
+poison sways side to side across its course; light vs dark (34), nearly
+the same grey (35), the same (36). A first version made poison really
+wander (random turns): a blind control (every pixel covered) still ate
+food 3.6× more than poison, because a wanderer sweeps less ground than a
+glider. The sway is now seen only (both kinds travel the same straight
+paths) and the blind control is at chance. Run from scratch (seed 5):
+a lineage at 34 (selectivity ×5.9, 600k ticks) that goes by brightness
+only (probes: sway off ×2.96 vs ×2.95 as is; same grey ×0.84). It
+fades at 35 (×1.2, 60–90 agents) and dies at 36. Motion was not
+discovered while brightness worked, the same trap as the photos. Next:
+make the sway pay before brightness fades (as decoys do for photos: some
+items with the wrong brightness), or start from a lineage that already
+compares pixels over time.
+
 M4 comes before the harder levels on purpose: it is motivating, and it
 shows early how far the brains are from real images.
 

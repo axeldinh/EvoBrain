@@ -10,10 +10,14 @@ mod share;
 mod webcam;
 
 use evobrain_core::camera::{eye_height, Frame, Watcher};
-use evobrain_core::config::{level_info, FIRST_GREY_LEVEL, MAX_LEVEL};
+use evobrain_core::config::{
+    level_info, FIRST_GREY_LEVEL, FIRST_MOTION_LEVEL, FIRST_PHOTO_LEVEL, MAX_LEVEL,
+};
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
-use evobrain_core::world::{core_colour, food_colour, rock_colour, Agent, Food, SAVE_VERSION};
+use evobrain_core::world::{
+    core_colour, food_colour, rock_colour, seen_pos, Agent, Food, SAVE_VERSION,
+};
 use evobrain_core::{Config, SaveFile, World};
 use macroquad::prelude::*;
 use std::cell::RefCell;
@@ -764,6 +768,35 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("cue", AMBER, |w| Some(w.one_pixel_cue))],
             ),
             chart(
+                "Decoys",
+                "Accuracy on items wearing the other kind's pattern; above 50%: going by the photo",
+                Percent,
+                vec![
+                    s("decoys", AMBER, |w| w.decoy_accuracy),
+                    s("honest", GREEN, |w| w.honest_accuracy),
+                    dashed("decoy share", DIM, |w| Some(w.pattern_swap)),
+                ],
+            ),
+            chart(
+                "Moving vs still",
+                "Accuracy on drifting items and on still ones",
+                Percent,
+                vec![
+                    s("moving", BLUE, |w| w.moving_accuracy),
+                    s("still", GREEN, |w| w.still_accuracy),
+                    dashed("moving share", DIM, |w| Some(w.moving_share)),
+                ],
+            ),
+            chart(
+                "Motion",
+                "How fast items drift; dashed: how far kind B is seen swaying (÷10)",
+                Number,
+                vec![
+                    s("speed", BLUE, |w| Some(w.food_speed)),
+                    dashed("sway ÷10", AMBER, |w| Some(0.1 * w.wobble_b)),
+                ],
+            ),
+            chart(
                 "Speed when eating",
                 "Slowing down before eating = taking time to look (max 2)",
                 Number,
@@ -1425,7 +1458,8 @@ fn draw_scene_simple(w: &World, r: Rect, g: &Geo, sel: Option<(u64, u64)>) {
     }
     for f in &w.food {
         let c = c3(food_colour(&w.cfg, f));
-        let (x, y) = (ox + f.x * s, oy + f.y * s);
+        let (fx, fy) = seen_pos(&w.cfg, f, w.tick);
+        let (x, y) = (ox + fx * s, oy + fy * s);
         draw_food(x, y, fr * 1.2, c, &w.cfg, f.kind, item_core(&w.cfg, f));
         if f.kind != w.good_kind {
             draw_circle_lines(x, y, fr * 1.6, 1.0, alpha(RED, 0.6));
@@ -1630,7 +1664,8 @@ fn draw_scene_showcase(w: &World, st: &ShowState, r: Rect, g: &Geo, sel: Option<
     for (i, f) in w.food.iter().enumerate() {
         let c = c3(food_colour(&w.cfg, f));
         let banded = item_core(&w.cfg, f);
-        let (x, y) = (ox + f.x * s, oy + f.y * s);
+        let (fx, fy) = seen_pos(&w.cfg, f, w.tick);
+        let (x, y) = (ox + fx * s, oy + fy * s);
         let ph = i as f32 * 1.7;
         if f.kind == w.good_kind {
             let p = 0.5 + 0.5 * (time * 2.2 + ph).sin();
@@ -2720,10 +2755,11 @@ fn share_experiment(app: &mut App) {
 }
 
 /// Level paths shown as groups in the settings (title, first, last).
-const LEVEL_GROUPS: [(&str, u8, u8); 3] = [
+const LEVEL_GROUPS: [(&str, u8, u8); 4] = [
     ("Colour", 1, FIRST_GREY_LEVEL - 1),
-    ("Greyscale", FIRST_GREY_LEVEL, 20),
-    ("Photos", 21, MAX_LEVEL),
+    ("Greyscale", FIRST_GREY_LEVEL, FIRST_PHOTO_LEVEL - 1),
+    ("Photos", FIRST_PHOTO_LEVEL, FIRST_MOTION_LEVEL - 1),
+    ("Motion", FIRST_MOTION_LEVEL, MAX_LEVEL),
 ];
 
 /// Draws a level in the list: number badge, name, and its one-line
