@@ -89,6 +89,13 @@ pub struct Counters {
     pub good_bites: u64,
     #[serde(default)]
     pub good_bite_iou_sum: f64,
+    /// Edible and poison items lying, summed over every tick of the window
+    /// (selectivity divides by these: one snapshot of a grazed map is too
+    /// noisy).
+    #[serde(default)]
+    pub edible_lying_sum: u64,
+    #[serde(default)]
+    pub poison_lying_sum: u64,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -814,10 +821,18 @@ impl Stats {
         }
         let retina = (sensors - body).max(1) as f32;
 
-        let edible_lying = food.iter().filter(|f| f.kind == good_colour).count();
-        let poison_lying = food.len() - edible_lying;
-        let selectivity = (c.ate_bad > 0 && edible_lying > 0 && poison_lying > 0).then(|| {
-            (c.ate_good as f32 / c.ate_bad as f32) / (edible_lying as f32 / poison_lying as f32)
+        // Selectivity: how much faster an edible item lying is eaten than a
+        // poison one (meals of each kind per item lying). The items lying are
+        // averaged over the window when it was counted tick by tick, else
+        // taken from the map now.
+        let (edible_lying, poison_lying) = if c.edible_lying_sum + c.poison_lying_sum > 0 {
+            (c.edible_lying_sum as f64, c.poison_lying_sum as f64)
+        } else {
+            let e = food.iter().filter(|f| f.kind == good_colour).count();
+            (e as f64, (food.len() - e) as f64)
+        };
+        let selectivity = (c.ate_bad > 0 && edible_lying > 0.0 && poison_lying > 0.0).then(|| {
+            ((c.ate_good as f64 / c.ate_bad as f64) / (edible_lying / poison_lying)) as f32
         });
 
         let w = Window {
@@ -828,10 +843,10 @@ impl Stats {
             ate_good: c.ate_good,
             ate_bad: c.ate_bad,
             accuracy: share(c.ate_good, meals).unwrap_or(0.5),
-            edible_share: if food.is_empty() {
-                0.5
+            edible_share: if edible_lying + poison_lying > 0.0 {
+                (edible_lying / (edible_lying + poison_lying)) as f32
             } else {
-                food.iter().filter(|f| f.kind == good_colour).count() as f32 / food.len() as f32
+                0.5
             },
             selectivity,
             births: c.births,

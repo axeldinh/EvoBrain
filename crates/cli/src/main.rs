@@ -6,9 +6,10 @@
 //!                [--config cfg.json] [--set key=json]...
 //! evobrain config [--preset NAME]      print a config file to edit
 //! evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense
-//! evobrain probe --load FILE [--level N] [--set key=json]... [--ticks N]
+//! evobrain probe --load FILE [--level N] [--set key=json]... [--ticks N] [--control]
 //!     test a saved population, frozen (no births, no newcomers), in a
-//!     changed world
+//!     changed world; `--control` runs it again with poison looking like
+//!     food, to tell seeing from other causes
 //! evobrain watch --load FILE --images DIR [--agent ID] [--ticks N] [--loops N]
 //!     [--csv FILE] [--strip FILE.png] [--no-adapt]
 //!     a saved brain watches a folder of images through its camera eye
@@ -57,7 +58,7 @@ fn main() {
                  \x20            [--csv log.csv] [--save world.json] [--load world.json] [--config cfg.json]\n\
                  evobrain config [--preset NAME]   print an editable config\n\
                  evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense synapse updates\n\
-                 evobrain probe --load FILE [--level N] [--set key=json]... [--ticks N]   test a frozen population in a changed world\n\
+                 evobrain probe --load FILE [--level N] [--set key=json]... [--ticks N] [--control]   test a frozen population in a changed world\n\
                  evobrain watch --load FILE --images DIR [--agent ID] [--ticks N] [--loops N] [--csv FILE] [--strip FILE.png] [--no-adapt]   a saved brain watches images\n\
                  evobrain report --load FILE [--out DIR]   write summary.md, stats.csv and world.json to share a run (e.g. with Claude)"
             );
@@ -328,41 +329,57 @@ fn probe(args: &[String]) {
     }
     // A probe holds the world still: the level never changes by itself.
     world.cfg.auto_level = false;
+    world.cfg.auto_boost = false;
     let ticks: u64 = arg(args, "--ticks")
         .map(|s| s.parse().unwrap_or_else(|_| die("bad ticks")))
         .unwrap_or(5000);
     world.cfg.max_population = 0;
     world.cfg.min_population = 0;
+    let control = args.iter().any(|a| a == "--control").then(|| {
+        // The same population in a world where poison looks like food.
+        let mut w = world.clone();
+        lookalike(&mut w.cfg);
+        w
+    });
+    probe_once(world, ticks, "");
+    if let Some(w) = control {
+        probe_once(w, ticks, " (control: both kinds look alike)");
+    }
+}
+
+/// Make kind B look exactly like kind A: same colour, no spot, same photo,
+/// no wobble, no decoys. Whatever selectivity is left then does not come
+/// from seeing the items.
+fn lookalike(cfg: &mut Config) {
+    cfg.colour_b = cfg.colour_a;
+    cfg.banded_b = false;
+    cfg.core_a = None;
+    cfg.photo_b = cfg.photo_a.clone();
+    cfg.wobble_b = 0.0;
+    cfg.pattern_swap = 0.0;
+}
+
+fn probe_once(mut world: World, ticks: u64, label: &str) {
     let _ = world.snapshot(); // start counting from here
     let start_pop = world.agents.len();
-    let (mut edible_lying, mut poison_lying) = (0u64, 0u64);
     for _ in 0..ticks {
         world.step();
-        let edible = world
-            .food
-            .iter()
-            .filter(|f| f.kind == world.good_kind)
-            .count() as u64;
-        edible_lying += edible;
-        poison_lying += world.food.len() as u64 - edible;
     }
-    let c = &world.stats.window;
-    let (good, bad) = (c.ate_good, c.ate_bad);
-    let ratio = edible_lying as f64 / poison_lying.max(1) as f64;
-    let sel = if bad > 0 {
-        format!("{:.2}", good as f64 / bad as f64 / ratio)
-    } else {
-        "-".into()
-    };
+    let w = world.snapshot();
+    let sel = w
+        .selectivity
+        .map(|s| format!("{s:.2}"))
+        .unwrap_or_else(|| "-".into());
     println!(
-        "level {} · {} ticks · agents {} → {} · meals {} good / {} poison · selectivity {}",
+        "level {} · {} ticks · agents {} → {} · meals {} good / {} poison · selectivity {}{}",
         world.cfg.level,
         ticks,
         start_pop,
         world.agents.len(),
-        good,
-        bad,
-        sel
+        w.ate_good,
+        w.ate_bad,
+        sel,
+        label
     );
 }
 

@@ -86,6 +86,14 @@ pub struct AutoLevel {
     /// Meals since the last sample.
     ate_good: u64,
     ate_bad: u64,
+    /// Items lying, summed tick by tick since the last sample, and the
+    /// ticks counted.
+    #[serde(default)]
+    edible_lying_sum: u64,
+    #[serde(default)]
+    poison_lying_sum: u64,
+    #[serde(default)]
+    lying_ticks: u64,
     reseeds_seen: u64,
     /// Level seen at the last sample, and since when it has been on.
     level: u8,
@@ -159,6 +167,15 @@ impl AutoLevel {
         }
     }
 
+    /// Count the items lying this tick. Selectivity divides meals by the
+    /// items lying averaged over the period: on a grazed map a single count
+    /// swings by half from one sample to the next.
+    pub fn record_lying(&mut self, edible: usize, poison: usize) {
+        self.edible_lying_sum += edible as u64;
+        self.poison_lying_sum += poison as u64;
+        self.lying_ticks += 1;
+    }
+
     /// Ticks needed at `level` before stepping up from it: longer after
     /// each failed try at the level above.
     pub fn needed_ticks(&self, cfg: &Config, level: u8) -> u64 {
@@ -180,12 +197,24 @@ impl AutoLevel {
         poison_lying: usize,
         reseeds_total: u64,
     ) -> Action {
+        // Items lying: the period's average if it was counted (rounded to
+        // a whole item, like the counts older samples hold), else now.
+        let ticks = std::mem::take(&mut self.lying_ticks);
+        let (el, pl) = (
+            std::mem::take(&mut self.edible_lying_sum),
+            std::mem::take(&mut self.poison_lying_sum),
+        );
+        let (edible_lying, poison_lying) = if ticks > 0 {
+            ((el + ticks / 2) / ticks, (pl + ticks / 2) / ticks)
+        } else {
+            (edible_lying as u64, poison_lying as u64)
+        };
         let s = Sample {
             population: population as u32,
             ate_good: std::mem::take(&mut self.ate_good),
             ate_bad: std::mem::take(&mut self.ate_bad),
-            edible_lying: edible_lying as u64,
-            poison_lying: poison_lying as u64,
+            edible_lying,
+            poison_lying,
             reseeds: reseeds_total.saturating_sub(self.reseeds_seen),
         };
         self.reseeds_seen = reseeds_total;
@@ -464,6 +493,39 @@ mod tests {
         a.changed_to(4, t);
         assert_eq!(a.boosts_here, 0);
         assert_eq!(c.neuron_cost, Config::at_level(4).neuron_cost);
+    }
+
+    #[test]
+    fn selectivity_uses_items_lying_over_the_period() {
+        // Edible items are eaten twice as fast per item lying. A grazed map
+        // swings: the counts at sample time alone would say anything.
+        let mut a = AutoLevel::default();
+        let c = cfg(3);
+        let mut t = 0;
+        for i in 0..WINDOW as u64 {
+            for k in 0..PERIOD {
+                // 40 edible and 80 poison lying on average, half the time
+                // 20/100, half the time 60/60.
+                let (e, p) = if (k / 100) % 2 == 0 {
+                    (20, 100)
+                } else {
+                    (60, 60)
+                };
+                a.record_lying(e, p);
+            }
+            for _ in 0..200 {
+                a.record_meal(true);
+            }
+            for _ in 0..200 {
+                a.record_meal(false);
+            }
+            t += PERIOD;
+            // The count at sample time: alternately all edible, all poison.
+            let (e, p) = if i % 2 == 0 { (119, 1) } else { (1, 119) };
+            a.sample(t, &c, 150, e, p, 0);
+        }
+        let s = a.selectivity.expect("measured");
+        assert!((s - 2.0).abs() < 0.01, "selectivity {s}");
     }
 
     #[test]

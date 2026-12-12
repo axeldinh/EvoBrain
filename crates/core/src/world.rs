@@ -774,6 +774,16 @@ impl World {
                 self.food.push(f);
             }
         }
+        // Items lying, for selectivity (meals per item lying).
+        let edible = self
+            .food
+            .iter()
+            .filter(|f| f.kind == self.good_kind)
+            .count();
+        let poison = self.food.len() - edible;
+        self.stats.window.edible_lying_sum += edible as u64;
+        self.stats.window.poison_lying_sum += poison as u64;
+        self.auto.record_lying(edible, poison);
 
         // 4. Death.
         let stats = &mut self.stats;
@@ -856,6 +866,8 @@ impl World {
 
     /// Sample for the auto level and apply its decision (see `auto`).
     fn auto_level_sample(&mut self) {
+        // Used only if no tick was counted since the last sample (an old
+        // save file just loaded).
         let edible = self
             .food
             .iter()

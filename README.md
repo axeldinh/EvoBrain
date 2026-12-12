@@ -244,6 +244,11 @@ selectivity ×1.3–×1.6, below the bar: three boosts at 720k, 840k and
 neurons; selectivity had not moved yet at 1.2M (as by hand, level 3 is
 one to leave running).
 
+A phone run that went up to level 5 with both on stopped there at ×1.6
+with all 3 boosts used, its brains down to ~5 neurons: see
+[docs/run-notes-2026-12-level5-clutter.md](docs/run-notes-2026-12-level5-clutter.md)
+(probes, and a test with costlier poison).
+
 ### The levers (environment only)
 All in `Config` (`evobrain config` prints an editable file):
 
@@ -452,7 +457,12 @@ the simulation.
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
 poison lying): ×1 means no preference. It is the number to watch, because
 the plain share of edible meals sticks near 50% when edible food is so
-scarce that it is eaten as soon as it grows.
+scarce that it is eaten as soon as it grows. The items lying are counted
+every tick and averaged over the stats row (and over each auto-level
+sample): on a grazed map one count swings by half from one moment to the
+next, and selectivity swung with it (×1.0–×2.7 from row to row in a run
+that held steady). To check that a selectivity comes from seeing, probe
+the population with `--control` (see below).
 
 New properties of the simulation should come with their stats.
 
@@ -526,6 +536,11 @@ cargo run --release -p evobrain-cli -- probe --load world.json --level 14 \
     --set 'colour_a=[0.19,0.19,0.19]' --ticks 6000
 # … or cover part of the eye (pixels 0 = far left):
 cargo run --release -p evobrain-cli -- probe --load world.json --set 'blind_pixels=[5,6]'
+# … or check that a preference comes from seeing: the same frozen population
+# again in a world where poison looks like food (×1 there = it was sight).
+# Plenty of food shows the preference best: nothing is eaten for lack of choice.
+cargo run --release -p evobrain-cli -- probe --load world.json --set food_regrowth=20 \
+    --ticks 20000 --control
 ```
 
 ## Releases
