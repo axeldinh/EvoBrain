@@ -79,6 +79,16 @@ is not a quick fix, and the auto boost was left as it is.
   came from sight. Probe now also turns auto boost off, and reports
   selectivity from the stats row (same per-tick averaging).
 
+- **Random newcomers only for the first 200 births.** Neither run ever
+  kept a random newcomer's lineage: the phone run's 150 random newcomers
+  (all before tick 2.3M) left no descendants, and in test B the 70
+  survivors all still descend from founder 81 after 16 random and 78
+  copied newcomers. After 200 births the safety net copies survivors
+  only (random again if nobody is left). New stat: share of the living
+  descending from a random newcomer (`newcomer_lineage_share`). A safety
+  net that adds nobody was considered and left out: one collapse would
+  end the whole experiment.
+
 ## Ideas not tried yet
 
 - **A cap that scales with the population**, or a smaller `max_population`

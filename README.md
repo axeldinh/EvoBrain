@@ -100,8 +100,13 @@ The genome does not list synapses. It holds rules for growing a brain:
 - Safety net: if the population falls below *min agents* (40), the world
   adds newcomers. By default 80% are mutated copies of survivors picked
   at random (no score: being alive is the only thing that counts) and 20%
-  are fully random brains for fresh variety (setting *Random newcomers*).
-  With nobody left alive, all newcomers are random.
+  are fully random brains for fresh variety (setting *Random newcomers*),
+  but only for the first 200 births: after that, newcomers are copies of
+  survivors only. A random brain arriving later meets lineages that have
+  evolved for thousands of generations; in the runs looked at, none of
+  them ever left descendants, while they still took food. With nobody
+  left alive, all newcomers are random. (Stat: share of the living that
+  descend from a random newcomer.)
 
 ### Levels: a world that gets harder, by hand or by itself
 The **Level** button in the app (or `--level N` in the CLI) changes the
@@ -450,7 +455,7 @@ the simulation.
 |---|---|---|
 | Overview | population, edible meals vs a colour-blind eater, generation, energy, births/deaths/reseeds, founder lineages | Is evolution running, and do they pick the right colour? |
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, share of learning without reward, Hebbian mix, homeostasis and normalisation genes, childhood length and share of children, learning/growth/mutation-rate genes | Do brains learn within a lifetime, and from what? |
-| Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
+| Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family, newcomers (copies, random) and the share of the living descending from random newcomers | Who passes on their genes, and how? |
 | Brains | genome length (genes vs neurons), receptive fields (share of hidden neurons fed by the eye, their width, light-and-dark ones), tiled layers, neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
 | Eyes | level, auto level (steps up, back down, share of the way to the next step), auto boosts with food regrowth and neuron cost, eye rows, share of sensors off the middle row, sheet rows, photos and panorama, one-pixel cue left (how much a single pixel still tells the kinds apart), sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
 

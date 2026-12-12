@@ -476,6 +476,12 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 Count,
                 vec![s("lineages", PINK, |w| Some(w.lineages as f32))],
             ),
+            chart(
+                "Newcomers' descendants",
+                "Share of the living that descend from a random newcomer, not the starting agents",
+                Percent,
+                vec![s("newcomers", DIM, |w| Some(w.newcomer_lineage_share))],
+            ),
         ],
         Tab::Learning => vec![
             chart(
@@ -2653,7 +2659,7 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
                 },
                 Field {
                     name: "Random newcomers",
-                    hint: "Share of newcomers that are random; the rest copy survivors",
+                    hint: "Share of newcomers that are random until 200 births; then only copies",
                     step: 0.1,
                     min: 0.0,
                     max: 1.0,
