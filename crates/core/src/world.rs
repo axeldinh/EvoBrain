@@ -230,6 +230,11 @@ pub struct Agent {
 /// Ticks between two bites of one mouth.
 pub const BITE_COOLDOWN: u8 = 10;
 
+/// Births after which the safety net stops adding fully random newcomers
+/// (only copies of survivors from then on, unless nobody is left). Save
+/// files from before births were counted start again from 0.
+pub const RANDOM_NEWCOMERS_UNTIL_BIRTHS: u64 = 200;
+
 /// Radians per tick a child turns while it looks around.
 pub const CHILDHOOD_SPIN: f32 = 0.03;
 
@@ -388,6 +393,7 @@ impl World {
         for _ in 0..w.cfg.initial_population {
             w.spawn_random();
         }
+        w.stats.founders_until = w.next_id - 1;
         w
     }
 
@@ -774,6 +780,16 @@ impl World {
                 self.food.push(f);
             }
         }
+        // Items lying, for selectivity (meals per item lying).
+        let edible = self
+            .food
+            .iter()
+            .filter(|f| f.kind == self.good_kind)
+            .count();
+        let poison = self.food.len() - edible;
+        self.stats.window.edible_lying_sum += edible as u64;
+        self.stats.window.poison_lying_sum += poison as u64;
+        self.auto.record_lying(edible, poison);
 
         // 4. Death.
         let stats = &mut self.stats;
@@ -834,13 +850,19 @@ impl World {
         for (g, r, x, y, e, p, gen, founder) in births {
             self.add_agent(g, r, x, y, e, p, gen, Some(founder));
             self.stats.window.births += 1;
+            self.stats.births_total += 1;
         }
 
-        // 6. Safety net against extinction: newcomers are mostly mutated
-        // copies of survivors, some fully random.
+        // 6. Safety net against extinction: newcomers are mutated copies of
+        // survivors. Fully random ones only while no lineage has taken hold
+        // (or nobody is left): later a random brain faces lineages that have
+        // evolved for thousands of generations, and none has ever left
+        // descendants.
         let alive = self.agents.len();
+        let random_ok = alive == 0 || self.stats.births_total < RANDOM_NEWCOMERS_UNTIL_BIRTHS;
         while self.agents.len() < cfg.min_population {
-            if alive == 0 || self.rng.chance(cfg.reseed_random_share.clamp(0.0, 1.0)) {
+            if alive == 0 || (random_ok && self.rng.chance(cfg.reseed_random_share.clamp(0.0, 1.0)))
+            {
                 self.spawn_random();
             } else {
                 let i = self.rng.below(alive);
@@ -856,6 +878,8 @@ impl World {
 
     /// Sample for the auto level and apply its decision (see `auto`).
     fn auto_level_sample(&mut self) {
+        // Used only if no tick was counted since the last sample (an old
+        // save file just loaded).
         let edible = self
             .food
             .iter()
@@ -1477,6 +1501,36 @@ mod tests {
             assert_eq!(x.x.to_bits(), y.x.to_bits());
             assert_eq!(x.energy.to_bits(), y.energy.to_bits());
         }
+    }
+
+    #[test]
+    fn random_newcomers_only_before_a_lineage_takes_hold() {
+        let cfg = Config {
+            initial_population: 20,
+            min_population: 20,
+            reseed_random_share: 1.0,
+            ..Config::default()
+        };
+        let mut w = World::new(cfg, 3);
+        assert_eq!(w.stats.founders_until, 20);
+        // Early on, every newcomer may be random (the starting 20 count
+        // as random newcomers too).
+        w.agents.truncate(10);
+        w.step();
+        assert_eq!(w.stats.reseeds - w.stats.reseed_copies, 30);
+        // Once enough births happened, only survivors are copied…
+        w.stats.births_total = RANDOM_NEWCOMERS_UNTIL_BIRTHS;
+        let random_before = w.stats.reseeds - w.stats.reseed_copies;
+        w.agents.truncate(10);
+        w.step();
+        assert_eq!(w.stats.reseeds - w.stats.reseed_copies, random_before);
+        assert!(w.agents.iter().all(|a| a.founder <= 30));
+        // …unless nobody is left.
+        w.agents.clear();
+        w.step();
+        assert_eq!(w.agents.len(), 20);
+        let s = w.snapshot();
+        assert_eq!(s.newcomer_lineage_share, 1.0);
     }
 
     #[test]

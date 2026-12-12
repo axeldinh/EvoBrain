@@ -100,8 +100,13 @@ The genome does not list synapses. It holds rules for growing a brain:
 - Safety net: if the population falls below *min agents* (40), the world
   adds newcomers. By default 80% are mutated copies of survivors picked
   at random (no score: being alive is the only thing that counts) and 20%
-  are fully random brains for fresh variety (setting *Random newcomers*).
-  With nobody left alive, all newcomers are random.
+  are fully random brains for fresh variety (setting *Random newcomers*),
+  but only for the first 200 births: after that, newcomers are copies of
+  survivors only. A random brain arriving later meets lineages that have
+  evolved for thousands of generations; in the runs looked at, none of
+  them ever left descendants, while they still took food. With nobody
+  left alive, all newcomers are random. (Stat: share of the living that
+  descend from a random newcomer.)
 
 ### Levels: a world that gets harder, by hand or by itself
 The **Level** button in the app (or `--level N` in the CLI) changes the
@@ -243,6 +248,11 @@ selectivity ×1.3–×1.6, below the bar: three boosts at 720k, 840k and
 940k took the population from ~70 to ~210, and brains from ~43 to ~50
 neurons; selectivity had not moved yet at 1.2M (as by hand, level 3 is
 one to leave running).
+
+A phone run that went up to level 5 with both on stopped there at ×1.6
+with all 3 boosts used, its brains down to ~5 neurons: see
+[docs/run-notes-2026-12-level5-clutter.md](docs/run-notes-2026-12-level5-clutter.md)
+(probes, and a test with costlier poison).
 
 ### The levers (environment only)
 All in `Config` (`evobrain config` prints an editable file):
@@ -445,14 +455,19 @@ the simulation.
 |---|---|---|
 | Overview | population, edible meals vs a colour-blind eater, generation, energy, births/deaths/reseeds, founder lineages | Is evolution running, and do they pick the right colour? |
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, share of learning without reward, Hebbian mix, homeostasis and normalisation genes, childhood length and share of children, learning/growth/mutation-rate genes | Do brains learn within a lifetime, and from what? |
-| Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family | Who passes on their genes, and how? |
+| Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family, newcomers (copies, random) and the share of the living descending from random newcomers | Who passes on their genes, and how? |
 | Brains | genome length (genes vs neurons), receptive fields (share of hidden neurons fed by the eye, their width, light-and-dark ones), tiled layers, neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
 | Eyes | level, auto level (steps up, back down, share of the way to the next step), auto boosts with food regrowth and neuron cost, eye rows, share of sensors off the middle row, sheet rows, photos and panorama, one-pixel cue left (how much a single pixel still tells the kinds apart), sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
 
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
 poison lying): ×1 means no preference. It is the number to watch, because
 the plain share of edible meals sticks near 50% when edible food is so
-scarce that it is eaten as soon as it grows.
+scarce that it is eaten as soon as it grows. The items lying are counted
+every tick and averaged over the stats row (and over each auto-level
+sample): on a grazed map one count swings by half from one moment to the
+next, and selectivity swung with it (×1.0–×2.7 from row to row in a run
+that held steady). To check that a selectivity comes from seeing, probe
+the population with `--control` (see below).
 
 New properties of the simulation should come with their stats.
 
@@ -526,6 +541,11 @@ cargo run --release -p evobrain-cli -- probe --load world.json --level 14 \
     --set 'colour_a=[0.19,0.19,0.19]' --ticks 6000
 # … or cover part of the eye (pixels 0 = far left):
 cargo run --release -p evobrain-cli -- probe --load world.json --set 'blind_pixels=[5,6]'
+# … or check that a preference comes from seeing: the same frozen population
+# again in a world where poison looks like food (×1 there = it was sight).
+# Plenty of food shows the preference best: nothing is eaten for lack of choice.
+cargo run --release -p evobrain-cli -- probe --load world.json --set food_regrowth=20 \
+    --ticks 20000 --control
 ```
 
 ## Releases
