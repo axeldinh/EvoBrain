@@ -275,14 +275,14 @@ pub fn build(world: &World, history: &[Window], source: &str, unix_secs: u64) ->
     } else {
         let _ = writeln!(
             s,
-            "| id | founder | gen | age | energy | edible | poison | children | neurons | synapses | genes | hidden types | sensor types | sheets | hebb | childhood |"
+            "| id | founder | gen | age | energy | edible | poison | children | neurons | synapses | genes | hidden types | sensor types | sheets | hebb | ABCD rule | childhood |"
         );
-        let _ = writeln!(s, "|{}", "---|".repeat(16));
+        let _ = writeln!(s, "|{}", "---|".repeat(17));
         for a in best.iter().take(5) {
             let g = &a.genome;
             let _ = writeln!(
                 s,
-                "| {} | {} | {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.3} | {:.0} |",
+                "| {} | {} | {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.3} | {} | {:.0} |",
                 a.id,
                 a.founder,
                 a.generation,
@@ -298,6 +298,14 @@ pub fn build(world: &World, history: &[Window], source: &str, unix_secs: u64) ->
                 g.sensor_types(),
                 g.sheets(),
                 g.hebb_mix,
+                if g.abcd_rate > 0.0 {
+                    format!(
+                        "{:.3}×({:+.1},{:+.1},{:+.1},{:+.1})",
+                        g.abcd_rate, g.abcd[0], g.abcd[1], g.abcd[2], g.abcd[3]
+                    )
+                } else {
+                    "off".into()
+                },
                 g.childhood,
             );
         }

@@ -1211,6 +1211,9 @@ fn render_retina_scan(
     let mut hit: [Option<Hit>; MAX_RAYS] = [None; MAX_RAYS];
     // Which food item each ray hit (u32::MAX = none or a rock).
     let mut hit_id = [u32::MAX; MAX_RAYS];
+    // Camouflaged items (photo slot 2 + kind): where in the panorama their
+    // own patch starts (x, y in [0,1]).
+    let mut camo_off = [(0.0f32, 0.0f32); MAX_RAYS];
     let photos: [Option<&Photo>; 2] = [
         cfg.photo_a.as_deref().and_then(|n| cfg.photo(n)),
         cfg.photo_b.as_deref().and_then(|n| cfg.photo(n)),
@@ -1226,7 +1229,7 @@ fn render_retina_scan(
          oy: f32,
          r: f32,
          id: u32,
-         look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>)| {
+         look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>, (f32, f32))| {
             checked += 1;
             let dx = wrap_delta(ox - x, cfg.width);
             let dy = wrap_delta(oy - y, cfg.height);
@@ -1254,7 +1257,7 @@ fn render_retina_scan(
                 return;
             }
             drawn += 1;
-            let (colour, core, photo) = look();
+            let (colour, core, photo, off) = look();
             let bright = 1.0 - 0.6 * d / range;
             let fade = |c: [f32; 3]| -> [f32; 3] {
                 if cfg.fade_to_background {
@@ -1270,6 +1273,7 @@ fn render_retina_scan(
                 }
                 depth[k] = d;
                 hit_id[k] = id;
+                camo_off[k] = off;
                 let theta = half - (k as f32 + 0.5) * step;
                 hit[k] = Some(((theta - rel) / w, w, rim, spot, photo, bright));
             }
@@ -1287,17 +1291,24 @@ fn render_retina_scan(
         let f = &scene.food[i as usize];
         let (fx, fy) = scene.food_pos[i as usize];
         draw(fx, fy, cfg.item_radius, i, &|| {
+            let k = f.kind.min(1);
+            if cfg.camo[k as usize] && panorama.is_some() {
+                // Its own patch of the panorama, from its own shade.
+                let off = ((f.shade[0] + 1.0) * 0.5, (f.shade[1] + 1.0) * 0.5);
+                return (food_colour(cfg, f), None, Some(2 + k), off);
+            }
             (
                 food_colour(cfg, f),
                 core_colour(cfg, f),
-                photos[f.kind.min(1) as usize].map(|_| f.kind.min(1)),
+                photos[k as usize].map(|_| k),
+                (0.0, 0.0),
             )
         });
     });
     scene.rock_grid.in_box(bx0, by0, bx1, by1, |i| {
         let r = &scene.rocks[i as usize];
         draw(r.x, r.y, cfg.rock_radius, u32::MAX, &|| {
-            (rock_colour(cfg, r), None, None)
+            (rock_colour(cfg, r), None, None, (0.0, 0.0))
         });
     });
     // Middle row, per column: the food item on most of its rays.
@@ -1335,6 +1346,24 @@ fn render_retina_scan(
                     None => bg,
                 };
                 let c = match hit[k] {
+                    // Camouflage: a patch of the panorama, 32 panorama
+                    // pixels (degrees) square, at the item's own place in
+                    // it, seen through the disc; no haze (the wall has none).
+                    Some((u, w, _, _, Some(slot), _)) if slot >= 2 => {
+                        let middle = row == eye.mid();
+                        let v = if middle { 0.0 } else { phi / w };
+                        match panorama {
+                            Some(pano) if middle || u * u + v * v <= 1.0 => {
+                                let (ox, oy) = camo_off[k];
+                                let pw = 32.0 / pano.width as f32;
+                                let ph = (32.0 / pano.height as f32).min(1.0);
+                                let sx = (ox + (1.0 - u.clamp(-1.0, 1.0)) * 0.5 * pw).rem_euclid(1.0);
+                                let sy = oy * (1.0 - ph) + (1.0 - v.clamp(-1.0, 1.0)) * 0.5 * ph;
+                                [pano.sample(sx, sy); 3]
+                            }
+                            _ => back,
+                        }
+                    }
                     // Photos: the picture through the disc, blended with
                     // the item's own colours and spot (`photo_mix`).
                     Some((u, w, rim, spot, Some(kind), bright)) => {
@@ -1935,6 +1964,39 @@ mod tests {
         // Too far: a bite at nothing.
         cfg.bite_range = 5.0;
         assert!(try_bite(on(&|c| object[c]), &cfg).is_none());
+    }
+
+    #[test]
+    fn camouflage_hides_still_items_in_the_wall() {
+        let mut cfg = Config::at_level(42);
+        cfg.retina_noise = 0.0;
+        assert_eq!(cfg.camo, [true, false]);
+        let px = cfg.retina_pixels;
+        let empty = look(&cfg, vec![], vec![]);
+        let mut camo_item = item(122.0, 100.0, 0);
+        camo_item.shade = [0.3, -0.2, 0.0];
+        let camo = look(&cfg, vec![camo_item.clone()], vec![]);
+        let plain = look(&cfg, vec![item(122.0, 100.0, 1)], vec![]);
+        // Mean change over the eye, against the empty wall.
+        let gap = |s: &[f32]| -> f32 {
+            (0..px)
+                .map(|p| (s[N_BODY + p * 3] - empty[N_BODY + p * 3]).abs())
+                .sum::<f32>()
+                / px as f32
+        };
+        let (gc, gp) = (gap(&camo), gap(&plain));
+        assert!(gc > 0.0, "a camouflaged item is drawn");
+        assert!(gc < 0.6 * gp, "camouflage {gc} vs plain {gp}");
+        // The patch is the item's own: it moves with the item.
+        let mut moved = camo_item.clone();
+        moved.y += 2.0;
+        let m = look(&cfg, vec![moved], vec![]);
+        assert!(m.iter().zip(&camo).any(|(a, b)| (a - b).abs() > 0.02));
+        // Level 43 hides both kinds; 44 adds bites.
+        assert_eq!(Config::at_level(43).camo, [true, true]);
+        assert!(Config::at_level(43).wobble_b > 0.0);
+        assert!(Config::at_level(44).bite_range > 0.0);
+        eprintln!("camouflage gap {gc:.3}, plain {gp:.3}");
     }
 
     #[test]

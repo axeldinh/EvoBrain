@@ -286,6 +286,23 @@ pub struct Window {
     /// from the starting population.
     #[serde(default)]
     pub newcomer_lineage_share: f32,
+    /// Share of agents whose evolved ABCD plasticity rule is on.
+    #[serde(default)]
+    pub abcd_share: f32,
+    /// Mean ABCD rate (all agents; 0 = off).
+    #[serde(default)]
+    pub mean_abcd_rate: f32,
+    /// Mean A, B, C, D coefficients among agents with the rule on.
+    #[serde(default)]
+    pub abcd_coef: [f32; 4],
+    /// Weight change made by the ABCD rule, per synapse per 1000 ticks of
+    /// life (mean among agents with the rule on).
+    #[serde(default)]
+    pub abcd_change: f32,
+    /// Food kinds wearing the background's texture (0–2; common-fate
+    /// levels).
+    #[serde(default)]
+    pub camo_kinds: u8,
     /// Rows of the retina (1 = a 1D eye).
     #[serde(default)]
     pub retina_rows: usize,
@@ -475,11 +492,11 @@ fn csv_opt(v: Option<f32>) -> String {
 }
 
 impl Window {
-    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share,eye_items_checked,eye_items_drawn,decoy_accuracy,honest_accuracy,moving_accuracy,still_accuracy,pattern_swap,wobble_b,food_speed,moving_share,bites_per_agent,air_bite_share,bite_iou,good_bite_iou,bite_cover,bite_outside_share,bite_energy_share,mouth_share,mean_mouth_neurons,contact_share,bite_cost,auto_level,auto_steps_up,auto_steps_down,auto_progress,auto_boost,auto_boosts,food_regrowth,newcomer_lineage_share";
+    pub const CSV_HEADER: &'static str = "tick,population,good_colour,ticks_since_flip,ate_good,ate_bad,accuracy,edible_share,births,deaths,reseeds,mean_lifespan,mean_generation,max_generation,mean_neurons,max_neurons,mean_synapses,mean_hidden_types,mean_learning_rate,mean_growth_rate,mean_mutation_rate,mean_energy,reproduced_share,accuracy_novice,accuracy_experienced,accuracy_post_flip,synapses_grown_rate,synapses_pruned_rate,children_per_death,old_age_share,mean_repro_energy,mean_child_share,lineages,top_lineage_share,brain_energy_share,mean_firing_rate,inhibitory_share,level,mean_sensor_neurons,mean_retina_pixels,body_sensor_share,red_share,green_share,blue_share,centre_share,selectivity,inhibitory_sensor_share,synapse_updates_per_tick,synapse_update_share,retina_contrast,greyscale,mean_genes,mean_sheets,sheet_sensor_share,mean_sheet_columns,tiled_share,mean_hebb_mix,unsupervised_share,mean_homeo_plus,norm_share,mean_childhood,childhood_share,rf_share,rf_width,rf_opponent_share,pattern_range,poison_energy,neuron_cost,meal_speed,one_pixel_cue,blind_pixels,retina_rows,off_middle_share,mean_sheet_rows,photo_kinds,panorama,reseed_copies,reseed_random_share,eye_items_checked,eye_items_drawn,decoy_accuracy,honest_accuracy,moving_accuracy,still_accuracy,pattern_swap,wobble_b,food_speed,moving_share,bites_per_agent,air_bite_share,bite_iou,good_bite_iou,bite_cover,bite_outside_share,bite_energy_share,mouth_share,mean_mouth_neurons,contact_share,bite_cost,auto_level,auto_steps_up,auto_steps_down,auto_progress,auto_boost,auto_boosts,food_regrowth,newcomer_lineage_share,abcd_share,mean_abcd_rate,abcd_a,abcd_b,abcd_c,abcd_d,abcd_change,camo_kinds";
 
     pub fn csv_row(&self) -> String {
         format!(
-            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2},{:.4},{:.4},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{},{},{},{:.3},{},{},{:.3},{:.4}",
+            "{},{},{},{},{},{},{:.4},{:.4},{},{},{},{:.1},{:.2},{},{:.2},{},{:.1},{:.2},{:.5},{:.4},{:.4},{:.1},{},{},{},{},{:.3},{:.3},{},{},{:.1},{:.4},{},{:.4},{:.4},{:.5},{:.4},{},{:.2},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{},{:.4},{:.1},{:.4},{:.4},{},{:.2},{:.3},{:.4},{:.2},{:.4},{:.4},{:.4},{:.4},{:.4},{:.1},{:.4},{:.4},{},{},{:.2},{:.1},{:.5},{},{:.3},{},{},{:.4},{:.2},{},{},{},{:.2},{:.4},{:.4},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{:.4},{},{},{},{},{},{},{:.4},{:.4},{:.4},{:.4},{},{},{},{:.3},{},{},{:.3},{:.4},{:.4},{:.5},{:.3},{:.3},{:.3},{:.3},{:.4},{}",
             self.tick,
             self.population,
             self.good_colour,
@@ -587,6 +604,14 @@ impl Window {
             self.auto_boosts,
             self.food_regrowth,
             self.newcomer_lineage_share,
+            self.abcd_share,
+            self.mean_abcd_rate,
+            self.abcd_coef[0],
+            self.abcd_coef[1],
+            self.abcd_coef[2],
+            self.abcd_coef[3],
+            self.abcd_change,
+            self.camo_kinds,
         )
     }
 }
@@ -977,6 +1002,29 @@ impl Stats {
                 }
             }),
             mean_homeo_plus: mean(&|a| a.genome.homeo_plus),
+            abcd_share: mean(&|a| (a.genome.abcd_rate > 0.0) as u8 as f32),
+            mean_abcd_rate: mean(&|a| a.genome.abcd_rate),
+            abcd_coef: {
+                let on: Vec<_> = agents.iter().filter(|a| a.genome.abcd_rate > 0.0).collect();
+                let m = on.len().max(1) as f32;
+                std::array::from_fn(|k| on.iter().map(|a| a.genome.abcd[k]).sum::<f32>() / m)
+            },
+            abcd_change: {
+                let on: Vec<_> = agents
+                    .iter()
+                    .filter(|a| a.genome.abcd_rate > 0.0 && a.brain.ticks > 0)
+                    .collect();
+                let m = on.len().max(1) as f32;
+                on.iter()
+                    .map(|a| {
+                        a.brain.abcd_drive / a.brain.synapse_count().max(1) as f32
+                            / a.brain.ticks as f32
+                            * 1000.0
+                    })
+                    .sum::<f32>()
+                    / m
+            },
+            camo_kinds: cfg.camo.iter().filter(|&&c| c).count() as u8,
             norm_share: mean(&|a| (a.genome.in_norm > 0.0) as u8 as f32),
             mean_childhood: mean(&|a| a.genome.childhood),
             childhood_share: mean(&|a| a.in_childhood() as u8 as f32),

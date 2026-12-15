@@ -14,8 +14,8 @@ mod webcam;
 use evobrain_core::auto::MAX_BOOSTS;
 use evobrain_core::camera::{eye_height, Frame, Watcher};
 use evobrain_core::config::{
-    level_info, FIRST_BITE_LEVEL, FIRST_GREY_LEVEL, FIRST_MOTION_LEVEL, FIRST_PHOTO_LEVEL,
-    MAX_LEVEL,
+    level_info, FIRST_BITE_LEVEL, FIRST_CAMO_LEVEL, FIRST_GREY_LEVEL, FIRST_MOTION_LEVEL,
+    FIRST_PHOTO_LEVEL, MAX_LEVEL,
 };
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
@@ -525,6 +525,32 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("hebb mix", GREEN, |w| Some(w.mean_hebb_mix))],
             ),
             chart(
+                "Evolved plasticity rule (ABCD)",
+                "Share of agents whose own rule A·pre·post + B·pre + C·post + D is on",
+                Percent,
+                vec![s("rule on", GREEN, |w| Some(w.abcd_share))],
+            ),
+            chart(
+                "ABCD coefficients",
+                "Mean among agents with the rule on (A > 0: Hebbian; D < 0: decay)",
+                Number,
+                vec![
+                    s("A pre·post", GREEN, |w| (w.abcd_share > 0.0).then_some(w.abcd_coef[0])),
+                    s("B pre", BLUE, |w| (w.abcd_share > 0.0).then_some(w.abcd_coef[1])),
+                    s("C post", AMBER, |w| (w.abcd_share > 0.0).then_some(w.abcd_coef[2])),
+                    s("D", RED, |w| (w.abcd_share > 0.0).then_some(w.abcd_coef[3])),
+                ],
+            ),
+            chart(
+                "ABCD rule: rate and work",
+                "Rate gene (all agents) and weight change per synapse per 1000 ticks",
+                Number,
+                vec![
+                    s("rate ×100", GREEN, |w| Some(w.mean_abcd_rate * 100.0)),
+                    s("change", VIOLET, |w| (w.abcd_share > 0.0).then_some(w.abcd_change)),
+                ],
+            ),
+            chart(
                 "Self-adjusting thresholds (gene)",
                 "Threshold raise per spike: busy neurons calm down (0 = off)",
                 Number,
@@ -840,6 +866,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![
                     s("speed", BLUE, |w| Some(w.food_speed)),
                     dashed("sway ÷10", AMBER, |w| Some(0.1 * w.wobble_b)),
+                    dashed("camouflaged kinds", GREEN, |w| Some(w.camo_kinds as f32)),
                 ],
             ),
             chart(
@@ -2916,12 +2943,13 @@ fn share_experiment(app: &mut App) {
 }
 
 /// Level paths shown as groups in the settings (title, first, last).
-const LEVEL_GROUPS: [(&str, u8, u8); 5] = [
+const LEVEL_GROUPS: [(&str, u8, u8); 6] = [
     ("Colour", 1, FIRST_GREY_LEVEL - 1),
     ("Greyscale", FIRST_GREY_LEVEL, FIRST_PHOTO_LEVEL - 1),
     ("Photos", FIRST_PHOTO_LEVEL, FIRST_MOTION_LEVEL - 1),
     ("Motion", FIRST_MOTION_LEVEL, FIRST_BITE_LEVEL - 1),
-    ("Mouths", FIRST_BITE_LEVEL, MAX_LEVEL),
+    ("Mouths", FIRST_BITE_LEVEL, FIRST_CAMO_LEVEL - 1),
+    ("Common fate", FIRST_CAMO_LEVEL, MAX_LEVEL),
 ];
 
 /// Draws a level in the list: number badge, name, and its one-line

@@ -7,6 +7,9 @@
 //! * Weight learning: spike-timing-dependent plasticity (STDP) writes an
 //!   *eligibility trace* on each synapse; the change only becomes real when
 //!   dopamine is present (three-factor learning).
+//! * Evolved rule (`Genome::abcd_rate`): every structural pass, each synapse
+//!   also changes by A·pre·post + B·pre + C·post + D on the two neurons'
+//!   firing over the pass, with coefficients from the genome.
 //! * Structural plasticity: neurons that are active together and close on
 //!   the sheet grow new synapses; weak old synapses are pruned.
 //!
@@ -185,6 +188,13 @@ pub struct Brain {
     /// Sign of dopamine since the last flush (0 = none yet).
     #[serde(default)]
     dop_sign: i8,
+    /// Spikes per neuron since the last structural pass (for the evolved
+    /// ABCD rule).
+    #[serde(default)]
+    pub win_spikes: Vec<u16>,
+    /// Total |weight change| made by the evolved ABCD rule during life.
+    #[serde(default)]
+    pub abcd_drive: f32,
 
     // Per-neuron parameters cached from the genome.
     decay: Vec<f32>,
@@ -314,6 +324,8 @@ impl Brain {
             hebb_drive: 0.0,
             dop_drive: 0.0,
             dop_sign: 0,
+            win_spikes: vec![0; n],
+            abcd_drive: 0.0,
         }
     }
 
@@ -626,7 +638,13 @@ impl Brain {
         let n = self.len();
         // 4. Traces and rates.
         let trace_decay = (-1.0 / g.trace_tau.max(1.0)).exp();
+        if self.win_spikes.len() != n {
+            self.win_spikes.resize(n, 0);
+        }
         for i in 0..n {
+            if self.spiked[i] {
+                self.win_spikes[i] = self.win_spikes[i].saturating_add(1);
+            }
             let s = if self.spiked[i] { 1.0 } else { 0.0 };
             self.trace[i] = self.trace[i] * trace_decay + s;
             self.rate[i] = self.rate[i] * 0.9 + 0.1 * s;
@@ -639,6 +657,10 @@ impl Brain {
                 self.settle_to(g.w_max);
             }
             self.rewire(g, structural_period, rng);
+            if g.abcd_rate > 0.0 {
+                self.apply_abcd(g, structural_period);
+            }
+            self.win_spikes.iter_mut().for_each(|c| *c = 0);
             if g.in_norm > 0.0 {
                 self.normalise_inputs(g);
             }
@@ -653,6 +675,33 @@ impl Brain {
             }
         }
         m
+    }
+
+    /// The evolved ABCD rule on settled weights: Δw = abcd_rate × plasticity
+    /// × (A·pre·post + B·pre + C·post + D), with pre/post the firing over
+    /// the last `period` ticks scaled so 1 = a spike every 10 ticks.
+    fn apply_abcd(&mut self, g: &Genome, period: u32) {
+        let scale = 10.0 / period.max(1) as f32;
+        let act: Vec<f32> = self
+            .win_spikes
+            .iter()
+            .map(|&c| (c as f32 * scale).min(3.0))
+            .collect();
+        let [a, b, c, d] = g.abcd;
+        let mut drive = 0.0f32;
+        for (pre, o) in self.out.iter_mut().enumerate() {
+            let x = act[pre];
+            for syn in o.iter_mut() {
+                let post = syn.post as usize;
+                let y = act[post];
+                let dw = g.abcd_rate * self.plast[post] * (a * x * y + b * x + c * y + d);
+                let w = (syn.w + dw).clamp(0.0, g.w_max);
+                drive += (w - syn.w).abs();
+                syn.w = w;
+            }
+        }
+        self.abcd_drive += drive;
+        self.synapse_updates += self.synapse_count() as u64;
     }
 
     /// Synaptogenesis ("fire together, wire together") and pruning.
@@ -731,6 +780,7 @@ pub fn benchmark_genome(rng: &mut Rng, hidden: u16) -> Genome {
     g.growth_weight = 0.05;
     g.elig_tau = 200.0;
     g.growth_rate = 0.05;
+    g.abcd_rate = 0.0;
     let ty = |id: u32, role: Role, count: u16, x: f32, spread: f32, exc: bool| NeuronType {
         id,
         role,
@@ -881,6 +931,37 @@ mod tests {
         assert!(sum_w > 0.0);
         assert!(max_dw < 1e-3, "weights differ by {max_dw}");
         assert!(a.synapse_updates < b.synapse_updates / 3);
+    }
+
+    /// The evolved rule: a Hebbian A strengthens synapses between neurons
+    /// that fire together, a negative D weakens everything.
+    #[test]
+    fn abcd_rule_follows_its_coefficients() {
+        let run = |abcd: [f32; 4]| -> (f32, f32) {
+            let mut rng = Rng::new(3);
+            let mut g = benchmark_genome(&mut rng, 40);
+            g.learning_rate = 0.0;
+            g.growth_rate = 0.0;
+            g.prune_below = 0.0;
+            g.abcd_rate = 0.02;
+            g.abcd = abcd;
+            let mut b = Brain::develop(&g, Eye::new(12, 1), &mut rng);
+            b.settle(&g);
+            let before: f32 = b.out.iter().flatten().map(|s| s.w).sum();
+            let sensors = vec![0.8f32; crate::genome::n_inputs(12)];
+            for _ in 0..500 {
+                b.step(&g, &sensors, 0.0, 0.9, 50, &mut rng);
+            }
+            b.settle(&g);
+            let after: f32 = b.out.iter().flatten().map(|s| s.w).sum();
+            (after - before, b.abcd_drive)
+        };
+        let (hebb, drive) = run([1.0, 0.0, 0.0, 0.0]);
+        assert!(hebb > 0.0 && drive > 0.0, "Hebbian A should strengthen: {hebb}");
+        let (decay, _) = run([0.0, 0.0, 0.0, -0.5]);
+        assert!(decay < 0.0, "negative D should weaken: {decay}");
+        let (off, drive_off) = run([0.0; 4]);
+        assert!(off.abs() < 1e-3 && drive_off == 0.0, "all-zero rule: {off}");
     }
 
     /// Without dopamine, weights only change when hebb_mix > 0.

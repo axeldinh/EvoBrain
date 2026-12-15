@@ -96,6 +96,12 @@ pub struct Config {
     /// A 360° photo all around instead of the plain background.
     #[serde(default)]
     pub panorama: Option<String>,
+    /// Camouflage per kind (A, B): items of that kind wear a patch of the
+    /// panorama's own texture (each item its own patch), with no haze. Held
+    /// still against the panorama they nearly vanish; moving, their texture
+    /// moves together and the background's does not (common fate).
+    #[serde(default)]
+    pub camo: [bool; 2],
     /// The world's own photos (e.g. added with `evobrain run --photo-a`).
     #[serde(default)]
     pub custom_photos: Vec<crate::photo::Photo>,
@@ -209,6 +215,7 @@ impl Default for Config {
             photo_b: None,
             photo_mix: 1.0,
             panorama: None,
+            camo: [false; 2],
             pattern_swap: 0.0,
             moving_share: 1.0,
             wobble_b: 0.0,
@@ -261,7 +268,9 @@ impl Default for Config {
     }
 }
 
-pub const MAX_LEVEL: u8 = 41;
+pub const MAX_LEVEL: u8 = 44;
+/// First common-fate (camouflage) level.
+pub const FIRST_CAMO_LEVEL: u8 = 42;
 
 /// Ticks per sway of a wobbling item (see `Config::wobble_b`).
 pub const WOBBLE_PERIOD: f32 = 12.0;
@@ -383,9 +392,21 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
         38 => ("Neat bites", "Touching gives 40%; biting background costs"),
         39 => ("Mostly bites", "Touching gives 20%"),
         40 => ("Only bites", "Touching gives nothing: eat by outlining"),
-        _ => (
+        41 => (
             "Bites inside out",
             "Level 20's same-grey patterns, eaten by bites only",
+        ),
+        42 => (
+            "Camouflage",
+            "Food wears the brick wall's texture: only its motion gives it away",
+        ),
+        43 => (
+            "Both hidden",
+            "Both kinds camouflaged; poison sways as it drifts",
+        ),
+        _ => (
+            "Hidden bites",
+            "Camouflaged drifting food, eaten mostly by outlining it",
         ),
     }
 }
@@ -435,6 +456,7 @@ impl Config {
         self.photo_b = d.photo_b.clone();
         self.photo_mix = d.photo_mix;
         self.panorama = d.panorama.clone();
+        self.camo = d.camo;
         self.pattern_swap = d.pattern_swap;
         self.moving_share = d.moving_share;
         self.wobble_b = d.wobble_b;
@@ -520,6 +542,10 @@ impl Config {
                 // Rim brightness that gives the spotted kind the plain kind's
                 // average grey.
                 let same_average = PLAIN / (1.0 - width * (1.0 - dark));
+                if level >= FIRST_CAMO_LEVEL {
+                    self.apply_camo_level(level);
+                    return;
+                }
                 if level >= FIRST_BITE_LEVEL {
                     self.apply_bite_level(level);
                     return;
@@ -704,6 +730,32 @@ impl Config {
         };
         self.contact_share = contact;
         self.bite_cost = cost;
+    }
+
+    /// Levels 42–44: common fate. The brick-wall panorama all around, and
+    /// items that wear patches of the same bricks (camouflage, see
+    /// `camo`): standing still against the wall they all but vanish; what
+    /// gives them away is that their texture moves together while the
+    /// wall's does not, the cue infants use to find objects (Spelke).
+    /// 42: food camouflaged and drifting, poison plainly dark (finding
+    /// food = seeing what moves together). 43: both kinds camouflaged, the
+    /// poison sways as it drifts (as on level 34: finding and telling apart
+    /// by motion alone). 44: level 42 eaten mostly by bites (touching gives
+    /// 20%), so outlining what moves together pays: segmentation by common
+    /// fate.
+    fn apply_camo_level(&mut self, level: u8) {
+        self.apply_motion_level(34);
+        self.panorama = Some("bricks".into());
+        self.photo_mix = 1.0;
+        self.camo = [true, level >= 43];
+        // Dark plain poison where it is not camouflaged (level 34's).
+        self.colour_b = [0.25; 3];
+        self.wobble_b = if level == 43 { 2.5 } else { 0.0 };
+        if level >= 44 {
+            self.bite_range = 25.0;
+            self.contact_share = 0.2;
+            self.bite_cost = 0.25;
+        }
     }
 
     /// A photo by name: the world's own first, then the built-in ones.

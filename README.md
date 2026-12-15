@@ -61,6 +61,15 @@ The genome does not list synapses. It holds rules for growing a brain:
   Δw = learning rate × (hebb_mix + dopamine) × eligibility. At 0 only
   meals teach; above 0 the brain also learns what goes with what while it
   just looks around (Hebbian learning), the way eyes learn edges.
+- **An evolved learning rule** (genes `abcd_rate`, `abcd`): besides spike
+  timing, every structural pass each synapse changes by
+  rate × (A·pre·post + B·pre + C·post + D), pre and post being the two
+  neurons' firing over the pass (Najarro & Risi 2020). One rule for the
+  whole brain, so evolution searches over learning rules, not weights:
+  Hebbian (A > 0), anti-Hebbian, decay (D < 0)… 30% of founders have it
+  on; it switches on or off by mutation. Stats (Learning page): share of
+  agents with the rule on, mean coefficients, rate and weight change per
+  synapse.
 - **Self-adjusting thresholds** (homeostasis): each spike raises a
   neuron's threshold a little, and the extra fades (genes `homeo_plus`,
   `homeo_tau`). Busy neurons calm down, quiet ones wake up, so Hebbian
@@ -158,6 +167,9 @@ world behaves; they never tell an agent what to do.
 | 39 Mostly bites | touching gives 20% | outlining |
 | 40 Only bites | touching gives nothing | eating = outlining the item (segmentation) |
 | 41 Bites inside out | level 20's same-grey patterns, eaten by bites only | telling and outlining |
+| 42 Camouflage | food wears the brick wall's own texture and drifts; poison plainly dark | seeing what moves together (common fate) |
+| 43 Both hidden | both kinds camouflaged; poison sways as it drifts | finding and telling apart by motion alone |
+| 44 Hidden bites | level 42, eaten mostly by bites (touching gives 20%) | outlining what moves together (segmentation by common fate) |
 
 On levels 9–31 food stays still (time to look before eating), poison costs
 60 energy instead of 25, and neurons, synapses and spikes cost a quarter
@@ -182,6 +194,17 @@ turning at random; blind agents then ate 3× more food than poison, just
 because a wanderer sweeps less ground than a glider and bumps into fewer
 agents.) At 36 both look exactly the same. Stats: accuracy on moving vs
 still items, drift speed, sway.
+
+**Common fate (42–44)**: the brick-wall panorama all around, and items
+that wear patches of the same bricks, each its own patch, with no haze.
+Held still they all but vanish into the wall (a camouflaged item changes
+the eye about a fifth as much as a plain dark one); moving, their texture
+moves together while the wall's does not. This is the cue infants use to
+find objects before they know any (Spelke), and the main teacher in the
+phone research plan (`research/phone-only-segmenting-brain.md` in the
+project): selection should favour brains that group what moves together.
+Start from a level-34 lineage. Stat: camouflaged kinds (Eyes, Motion
+chart), with accuracy on moving vs still items.
 
 **Mouths (37–41)**: a **mouth sheet** gene (`Role::Mouth`) is a row of
 neurons over a stretch of the eye, like a sensor sheet but as an output;

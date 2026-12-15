@@ -273,6 +273,17 @@ pub struct Genome {
     /// Plasticity is on, so it can learn what the world looks like first.
     #[serde(default)]
     pub childhood: f32,
+    /// Evolved plasticity rule ("ABCD", Najarro & Risi 2020): every
+    /// structural pass each synapse changes by `abcd_rate` × the
+    /// postsynaptic plasticity × (A·pre·post + B·pre + C·post + D), where
+    /// pre and post are the two neurons' firing over the pass (1 = a spike
+    /// every 10 ticks). One rule for the whole brain, as in a genome that
+    /// cannot afford a rule per synapse. Evolution picks the rule: Hebbian
+    /// (A > 0), anti-Hebbian, pre- or post-only decay… 0 = off.
+    #[serde(default)]
+    pub abcd_rate: f32,
+    #[serde(default)]
+    pub abcd: [f32; 4],
 
     // Life history.
     /// Energy level at which the agent splits off a child.
@@ -357,6 +368,12 @@ impl Genome {
                 0.0
             },
             childhood: 0.0,
+            abcd_rate: if rng.chance(0.3) {
+                rng.range(0.0, 0.02)
+            } else {
+                0.0
+            },
+            abcd: std::array::from_fn(|_| rng.range(-1.0, 1.0)),
             repro_energy: rng.range(140.0, 220.0),
             child_share: rng.range(0.3, 0.6),
             mutation_rate: 0.1,
@@ -604,6 +621,20 @@ impl Genome {
         nudge!(self.homeo_plus, 0.03, 0.0, 0.5);
         nudge!(self.homeo_tau, 300.0, 10.0, 5000.0);
         nudge!(self.childhood, 150.0, 0.0, 3000.0);
+        if self.abcd_rate > 0.0 {
+            nudge!(self.abcd_rate, 0.005, 0.0, 0.2);
+        }
+        for k in 0..4 {
+            nudge!(self.abcd[k], 0.2, -2.0, 2.0);
+        }
+        // The evolved rule switches on or off now and then.
+        if rng.chance(0.005) {
+            self.abcd_rate = if self.abcd_rate > 0.0 {
+                0.0
+            } else {
+                rng.range(0.0, 0.02)
+            };
+        }
         if self.in_norm > 0.0 {
             nudge!(self.in_norm, 0.5, 0.05, 10.0);
         }
