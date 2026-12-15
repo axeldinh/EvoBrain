@@ -867,6 +867,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
                     s("bites", PINK, |w| w.dials_on.then_some(w.dials.bites)),
                     s("camouflage", AMBER, |w| w.dials_on.then_some(w.dials.camo)),
                     s("photo", VIOLET, |w| w.dials_on.then_some(w.dials.photo)),
+                    s("likeness", RED, |w| w.dials_on.then_some(w.dials.alike)),
                     dashed("map spread", DIM, |w| w.dials_on.then_some(w.dial_spread)),
                 ],
             ),
@@ -2664,6 +2665,18 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
                     "The patterns blend into real photos (cat vs cup)",
                     |c| dial(c, Dial::Photo),
                     |c, v| c.set_dial(Dial::Photo, v),
+                ),
+                dial_field(
+                    "Photo likeness",
+                    "0: the cat brighter, the cup darker · 1: the cup has the cat's greys",
+                    |c| dial(c, Dial::Alike),
+                    |c, v| c.set_dial(Dial::Alike, v),
+                ),
+                dial_field(
+                    "Photo views",
+                    "Each item shows its photo its own way: zoomed, shifted, mirrored",
+                    |c| c.photo_views,
+                    |c, v| c.photo_views = v,
                 ),
                 dial_field(
                     "Map gradient",

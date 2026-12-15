@@ -139,8 +139,21 @@ levels below, which were the rungs of these same ladders:
 | Bites | touching feeds 1 − bites; outlining (mouth bites) takes over, biting background costs | 37–40 |
 | Camouflage | items take on the brick wall's texture, food first (0.5), then poison; the wall fades in | 42–43 |
 | Photo | the patterns blend into real photos (cat vs cup) | 21–24 |
+| Photo likeness | the cat shown brighter and the cup darker (a cue inside the photos) → the cup with exactly the cat's greys | 25 |
 
 All at 0 is old level 7; shape at k/13 is exactly old level 7 + k.
+
+Why likeness: on the old photo levels the pattern kept working while the
+photo faded in, so nothing selected for reading the photo, and lineages
+died once the pattern was gone. With photo at 1 and likeness at 0 the
+easy cue lives *inside* the photos (brighter vs darker), so a brain reads
+photo pixels from the start; raising likeness then moves the cue from
+brightness to the picture itself, in small steps, as the shape dial does
+for patterns.
+
+**Photo views** (setting `photo_views`, 0–1): each item shows its photo
+zoomed by up to ±30%, shifted and mirrored, from its own shade, so an
+object never looks quite the same twice (as through the camera).
 Any dial but shape above 0 also makes the world gentler the way the old
 photo and motion levels did (poison 45, food twice as fast), faded in over
 the dial's first quarter. The agents stay when a dial moves.

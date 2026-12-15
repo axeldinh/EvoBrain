@@ -194,12 +194,30 @@ pub fn one_pixel_cue(cfg: &Config) -> f32 {
         cfg.banded_b
             .then(|| cfg.colour_b.map(|x| x * cfg.core_darkness)),
     );
+    // Photo likeness (dials): the cat lifted, the cup lowered and slid
+    // towards the cat's greys.
+    let al = cfg.dials.map_or(-1.0, |d| d.alike.clamp(0.0, 1.0));
+    let shift = if al >= 0.0 { 0.25 * (1.0 - al) } else { 0.0 };
+    let lift = |g: (f32, f32, f32), d: f32| {
+        let f = |x: f32| (x + d).clamp(0.0, 1.0);
+        (f(g.0), f(g.1), f(g.2))
+    };
     let a = match photo(&cfg.photo_a) {
-        Some(p) => blend(p.disc_greys(), pat_a),
+        Some(p) => blend(lift(p.disc_greys(), shift), pat_a),
         None => pat_a,
     };
     let b = match photo(&cfg.photo_b) {
-        Some(p) => blend(p.disc_greys(), pat_b),
+        Some(p) => {
+            let g = p.disc_greys();
+            let g = match crate::photo::builtin("cup_cat_greys").filter(|_| al > 0.0) {
+                Some(sg) => {
+                    let h = sg.disc_greys();
+                    (g.0 + (h.0 - g.0) * al, g.1 + (h.1 - g.1) * al, g.2 + (h.2 - g.2) * al)
+                }
+                None => g,
+            };
+            blend(lift(g, -shift), pat_b)
+        }
         None => pat_b,
     };
     (a.0 - b.0)
@@ -1351,7 +1369,9 @@ fn render_retina_scan(
     // own patch starts (x, y in [0,1]).
     // Per ray hitting an item: its camouflage patch's place in the panorama
     // (x, y in [0,1]), and how much photo and camouflage it shows.
-    let mut camo_off = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); MAX_RAYS];
+    let mut camo_off = [(0.0f32, 0.0f32, 0.0f32, 0.0f32, 0.0f32); MAX_RAYS];
+    // The cup with the cat's greys, for photo likeness (`Dials::alike`).
+    let same_greys = crate::photo::builtin("cup_cat_greys");
     let photos: [Option<&Photo>; 2] = [
         cfg.photo_a.as_deref().and_then(|n| cfg.photo(n)),
         cfg.photo_b.as_deref().and_then(|n| cfg.photo(n)),
@@ -1367,7 +1387,7 @@ fn render_retina_scan(
          oy: f32,
          r: f32,
          id: u32,
-         look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>, (f32, f32, f32, f32))| {
+         look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>, (f32, f32, f32, f32, f32))| {
             checked += 1;
             let dx = wrap_delta(ox - x, cfg.width);
             let dy = wrap_delta(oy - y, cfg.height);
@@ -1430,12 +1450,13 @@ fn render_retina_scan(
         let (fx, fy) = scene.food_pos[i as usize];
         draw(fx, fy, cfg.item_radius, i, &|| {
             let k = f.kind.min(1);
-            let (pm, cm) = match item_look(cfg, f) {
-                Some(l) => (l.photo_mix, l.camo[k as usize]),
-                None => (cfg.photo_mix, if cfg.camo[k as usize] { 1.0 } else { 0.0 }),
+            let (pm, cm, al) = match item_look(cfg, f) {
+                Some(l) => (l.photo_mix, l.camo[k as usize], l.alike),
+                // No dials: no likeness (al < 0 means none).
+                None => (cfg.photo_mix, if cfg.camo[k as usize] { 1.0 } else { 0.0 }, -1.0),
             };
             // Its own patch of the panorama, from its own shade.
-            let off = ((f.shade[0] + 1.0) * 0.5, (f.shade[1] + 1.0) * 0.5, pm, cm);
+            let off = ((f.shade[0] + 1.0) * 0.5, (f.shade[1] + 1.0) * 0.5, pm, cm, al);
             (
                 food_colour(cfg, f),
                 core_colour(cfg, f),
@@ -1447,7 +1468,7 @@ fn render_retina_scan(
     scene.rock_grid.in_box(bx0, by0, bx1, by1, |i| {
         let r = &scene.rocks[i as usize];
         draw(r.x, r.y, cfg.rock_radius, u32::MAX, &|| {
-            (rock_colour(cfg, r), None, None, (0.0, 0.0, 0.0, 0.0))
+            (rock_colour(cfg, r), None, None, (0.0, 0.0, 0.0, 0.0, 1.0))
         });
     });
     // Middle row, per column: the food item on most of its rays.
@@ -1510,13 +1531,41 @@ fn render_retina_scan(
                                 Some(sc) if in_spot => sc,
                                 _ => rim,
                             };
-                            let (ox, oy, pm, cm) = camo_off[k];
+                            let (ox, oy, pm, cm, al) = camo_off[k];
                             // Photos: the picture through the disc, blended
                             // with the item's own colours and spot.
-                            if let Some(photo) = photo.and_then(|kind| photos[kind as usize]) {
+                            if let (Some(kind), Some(pic)) =
+                                (photo, photo.and_then(|kind| photos[kind as usize]))
+                            {
                                 // u grows to the left: mirror it so the
-                                // photo is seen the right way round.
-                                let ph = fade(photo.disc_sample(-u, v), bright);
+                                // photo is seen the right way round. A
+                                // view (photo_views) zooms, shifts and
+                                // mirrors it, from the item's own shade.
+                                let (mut pu, mut pv) = (-u, v);
+                                if cfg.photo_views > 0.0 {
+                                    let (s0, s1) = (2.0 * ox - 1.0, 2.0 * oy - 1.0);
+                                    let vw = cfg.photo_views;
+                                    let z = 1.0 + 0.3 * vw * s0;
+                                    if s0 * s1 < 0.0 {
+                                        pu = -pu;
+                                    }
+                                    pu = pu / z + 0.4 * vw * s1;
+                                    pv = pv / z + 0.4 * vw * s0 * s1;
+                                }
+                                let mut g = pic.disc_sample(pu, pv);
+                                if al >= 0.0 {
+                                    // Likeness: the cup slides towards the
+                                    // cat's greys; until then the cat is
+                                    // brighter and the cup darker.
+                                    if kind == 1 {
+                                        if let Some(sg) = same_greys {
+                                            g += (sg.disc_sample(pu, pv) - g) * al;
+                                        }
+                                    }
+                                    let shift = 0.25 * (1.0 - al);
+                                    g = (g + if kind == 0 { shift } else { -shift }).clamp(0.0, 1.0);
+                                }
+                                let ph = fade(g, bright);
                                 let m = pm.clamp(0.0, 1.0);
                                 col = std::array::from_fn(|i| col[i] * (1.0 - m) + ph[i] * m);
                             }
@@ -2172,6 +2221,38 @@ mod tests {
         let back = World::from_json(&w.to_json()).unwrap();
         assert_eq!(back.cfg.dials, w.cfg.dials);
         assert_eq!(back.food[0].lean, w.food[0].lean);
+    }
+
+    #[test]
+    fn photo_likeness_moves_the_cue_into_the_picture() {
+        use crate::config::Dials;
+        let at = |alike: f32| {
+            let mut c = Config::with_dials(Dials { shape: 1.0, photo: 1.0, alike, ..Dials::default() });
+            c.retina_noise = 0.0;
+            c
+        };
+        // The one-pixel cue shrinks as the photos grow alike, to the old
+        // level 25's (the cup with the cat's exact greys: none).
+        let cues: Vec<f32> = [0.0, 0.5, 1.0].iter().map(|&a| one_pixel_cue(&at(a))).collect();
+        assert!(cues[0] > cues[1] && cues[1] > cues[2], "{cues:?}");
+        assert!(cues[2] < 1e-6 && cues[0] > 0.2, "{cues:?}");
+        // On the eye: the cat looks brighter than the cup at 0.
+        let mean = |s: &[f32]| s[N_BODY..].iter().sum::<f32>();
+        let c0 = at(0.0);
+        let (cat, cup) = (
+            look(&c0, vec![item(108.0, 100.0, 0)], vec![]),
+            look(&c0, vec![item(108.0, 100.0, 1)], vec![]),
+        );
+        assert!(mean(&cat) > mean(&cup) + 0.5);
+        // Views: two items with different shades show the photo differently.
+        let mut c = at(1.0);
+        c.photo_views = 1.0;
+        let mut a = item(108.0, 100.0, 0);
+        a.shade = [0.8, 0.6, 0.0];
+        let mut b = item(108.0, 100.0, 0);
+        b.shade = [-0.8, 0.6, 0.0];
+        let (va, vb) = (look(&c, vec![a], vec![]), look(&c, vec![b], vec![]));
+        assert!(va.iter().zip(&vb).any(|(x, y)| (x - y).abs() > 0.02));
     }
 
     #[test]

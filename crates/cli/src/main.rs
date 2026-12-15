@@ -637,8 +637,8 @@ fn apply_dials(world: &mut World, args: &[String]) {
             let v: f32 = v.parse().unwrap_or_else(|_| die(&format!("--dials {k}: bad number")));
             let dial = Dial::ALL
                 .into_iter()
-                .find(|x| x.name() == k || (k == "camo" && *x == Dial::Camo))
-                .unwrap_or_else(|| die(&format!("--dials: no dial {k} (shape, photo, motion, camo, bites)")));
+                .find(|x| x.name() == k || (k == "camo" && *x == Dial::Camo) || (k == "alike" && *x == Dial::Alike))
+                .unwrap_or_else(|| die(&format!("--dials: no dial {k} (shape, photo, motion, camo, bites, alike)")));
             d.set(dial, v);
         }
         world.set_dials(d);

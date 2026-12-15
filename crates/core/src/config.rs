@@ -121,6 +121,12 @@ pub struct Config {
     /// silent (a control: does a lineage use them?).
     #[serde(default = "yes")]
     pub motion_cells: bool,
+    /// Photo views: each item shows its photo its own way: zoomed in or out
+    /// by up to 30%, shifted by up to 20% and mirrored, scaled by this (0 =
+    /// every item shows the photo the same way). Towards the camera, where
+    /// an object never looks the same twice.
+    #[serde(default)]
+    pub photo_views: f32,
     /// The world's own photos (e.g. added with `evobrain run --photo-a`).
     #[serde(default)]
     pub custom_photos: Vec<crate::photo::Photo>,
@@ -237,6 +243,7 @@ impl Default for Config {
             camo: [false; 2],
             dials: None,
             dial_spread: 0.0,
+            photo_views: 0.0,
             panorama_mix: 1.0,
             motion_cells: true,
             pattern_swap: 0.0,
@@ -869,6 +876,11 @@ pub struct Dials {
     pub camo: f32,
     #[serde(default)]
     pub bites: f32,
+    /// Photo likeness: at 0 the cat is shown brighter and the cup darker
+    /// (a one-pixel cue inside the photos themselves); at 1 the cup has
+    /// exactly the cat's greys (old level 25), so only the picture tells.
+    #[serde(default)]
+    pub alike: f32,
 }
 
 /// Which dial.
@@ -879,15 +891,30 @@ pub enum Dial {
     Motion,
     Camo,
     Bites,
+    Alike,
 }
 
 impl Dial {
-    pub const ALL: [Dial; 5] = [Dial::Shape, Dial::Photo, Dial::Motion, Dial::Camo, Dial::Bites];
+    pub const ALL: [Dial; 6] = [
+        Dial::Shape,
+        Dial::Photo,
+        Dial::Motion,
+        Dial::Camo,
+        Dial::Bites,
+        Dial::Alike,
+    ];
     /// The order auto level raises them in: shape first (it builds the
     /// pattern readers everything else needs), then motion, bites and
     /// camouflage (towards seeing and outlining what moves together), and
     /// photos last.
-    pub const AUTO_ORDER: [Dial; 5] = [Dial::Shape, Dial::Motion, Dial::Bites, Dial::Camo, Dial::Photo];
+    pub const AUTO_ORDER: [Dial; 6] = [
+        Dial::Shape,
+        Dial::Motion,
+        Dial::Bites,
+        Dial::Camo,
+        Dial::Photo,
+        Dial::Alike,
+    ];
     pub fn name(self) -> &'static str {
         match self {
             Dial::Shape => "shape",
@@ -895,6 +922,7 @@ impl Dial {
             Dial::Motion => "motion",
             Dial::Camo => "camouflage",
             Dial::Bites => "bites",
+            Dial::Alike => "likeness",
         }
     }
 }
@@ -910,6 +938,7 @@ impl Dials {
             Dial::Motion => self.motion,
             Dial::Camo => self.camo,
             Dial::Bites => self.bites,
+            Dial::Alike => self.alike,
         }
     }
     pub fn set(&mut self, d: Dial, v: f32) {
@@ -920,6 +949,7 @@ impl Dials {
             Dial::Motion => self.motion = v,
             Dial::Camo => self.camo = v,
             Dial::Bites => self.bites = v,
+            Dial::Alike => self.alike = v,
         }
     }
     /// The dial auto level raises next: the first in `AUTO_ORDER` not at 1.
@@ -1051,6 +1081,8 @@ pub struct ItemLook {
     pub wobble_b: f32,
     /// Share of items that drift.
     pub moving_share: f32,
+    /// Photo likeness (see `Dials::alike`).
+    pub alike: f32,
 }
 
 impl ItemLook {
@@ -1062,6 +1094,7 @@ impl ItemLook {
             camo: [(2.0 * d.camo).min(1.0), (2.0 * d.camo - 1.0).max(0.0)],
             wobble_b: 2.5 * (2.0 * d.motion - 1.0).max(0.0),
             moving_share: if d.motion > 0.0 { (2.0 * d.motion).min(1.0) } else { 1.0 },
+            alike: d.alike,
         }
     }
 }
@@ -1117,13 +1150,19 @@ impl Config {
         let other = d.photo.max(d.motion).max(d.camo).max(d.bites);
         let g = (other / 0.25).min(1.0);
         if g > 0.0 {
-            self.poison_energy = lerp(self.poison_energy, -45.0, g);
+            // Gentler only: from shape 0's poison (−25) it stays.
+            if self.poison_energy < -45.0 {
+                self.poison_energy = lerp(self.poison_energy, -45.0, g);
+            }
             self.food_regrowth = base.food_regrowth * (1.0 + g);
         }
         // Photos.
         if d.photo > 0.0 {
             self.photo_a = Some("cat".into());
             self.photo_b = Some("cup".into());
+            // Photos need big items to be seen (old photo levels: 6).
+            let t = (d.photo / 0.25).min(1.0);
+            self.item_radius = self.item_radius.max(lerp(self.item_radius, 6.0, t));
         }
         self.photo_mix = look.photo_mix;
         // Motion.
@@ -1179,7 +1218,7 @@ mod dial_tests {
 
     #[test]
     fn other_dials_and_position() {
-        let c = Config::with_dials(Dials { motion: 0.75, camo: 0.25, bites: 1.0, photo: 0.5, shape: 1.0 });
+        let c = Config::with_dials(Dials { motion: 0.75, camo: 0.25, bites: 1.0, photo: 0.5, shape: 1.0, alike: 0.0 });
         assert!(c.food_speed >= 0.3 && c.moving_share == 1.0 && c.wobble_b > 0.0);
         assert_eq!(c.camo, [true, false]);
         assert!(c.panorama.is_some() && c.panorama_mix == 1.0);
