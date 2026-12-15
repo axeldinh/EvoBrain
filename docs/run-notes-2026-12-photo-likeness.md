@@ -1,0 +1,48 @@
+# Run notes: photo likeness, and how much a 12-pixel eye can see (Dec 15, 2026)
+
+## Photo-native path (no pattern)
+Old level-7 lineages (brightness readers, seeds 1 and 2) went straight to photo 1 (cat vs cup, no pattern; cheap brains, poison 45, food ×2), then raised **likeness** in uniform steps of 400k ticks:
+
+| likeness | seed 1 | seed 2 |
+|---|---|---|
+| 0 (cat +0.25 brighter, cup −0.25 darker) | ×9.9 | ×7.3 |
+| 0.33 | ×6.7 | ×5.2 |
+| 0.67 | ×2.5 | ×2.2 |
+| 0.67 → 1 (old level 25) | collapse | collapse |
+| 0.67 → 0.85 | collapse | collapse |
+| 0.67 → 1 with spread 0.6 | collapse | collapse |
+
+Probes of the frozen likeness-0.67 populations:
+- as is: ×2.4 in both seeds;
+- both kinds look alike (control): ×1.07 and ×1.04, so they do use what they see;
+- at likeness 0.85: ×1.35 and ×1.42;
+- at likeness 1: ×0.72 and ×0.67. They now *prefer* the cup, so they still go by the leftover brightness difference and not the picture.
+
+Same trap as before, in a new place: the easiest cue (brightness) carries the lineage while it lasts, and nothing reads the picture's arrangement.
+
+## Is the picture even visible?
+Ideal-observer check (`photo_separability_probe`, ignored test): same-grey cat vs cup, at photo 1 and likeness 1. The table counts the pixels that differ by more than twice the eye's noise.
+
+| eye | item at 8 | 15 | 25 | 40 |
+|---|---|---|---|---|
+| 12×1 (default) | 4 | 1 | 1 | 1 |
+| 12×5 | 24 | 9 | 5 | 1 |
+| 24×5 | 44 | 21 | 14 | 1 |
+| 48×9 | 182 | 77 | 48 | 14 |
+
+With the default 1D eye, a cat and a same-grey cup differ by about one pixel above noise beyond touching distance. The photo cliff is at least partly an eye problem: there is almost nothing to read. Eye rows (switchable live) give 5–10× more evidence.
+
+## The same ladder with 5 eye rows
+From the likeness-0.67 worlds, switched to 5 eye rows (live), 400k ticks per step:
+
+| | seed 1 | seed 2 |
+|---|---|---|
+| 0.67, now 5 rows | ×3.0 (from ×2.5), reads 3.5 pixels, **no** sensors off the middle row | ×2.7 (from ×2.2), reads 7 pixels, 23% of sensors off the middle row |
+| 0.85 | collapse | **survives**, ×1.2–1.4, reads 10.6 pixels |
+| 1 | collapse | collapse |
+
+The lineage that took up the new rows is the one that survived 0.85; the one that ignored them died as before. Two seeds only, but it points the same way as the ideal-observer table. The picture has to reach the brain before selection can favour reading it, and a lineage has to grow its eye while an easier cue still pays.
+
+## Next
+- Grow the eye first: rows on from the start of the photo path (likeness 0), and longer steps (≥800k) near the end, where the cue runs out.
+- Make the eye's size cheaper or evolvable so it can grow when it pays.

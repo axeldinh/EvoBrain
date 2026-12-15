@@ -2256,6 +2256,26 @@ mod tests {
     }
 
     #[test]
+    #[ignore]
+    fn photo_separability_probe() {
+        use crate::config::Dials;
+        for (px, rows) in [(12usize, 1usize), (12, 5), (12, 9), (24, 1), (48, 1), (24, 5), (48, 9)] {
+            for d in [8.0f32, 15.0, 25.0, 40.0] {
+                let mut c = Config::with_dials(Dials { shape: 1.0, photo: 1.0, alike: 1.0, ..Dials::default() });
+                c.retina_noise = 0.0;
+                c.retina_pixels = px;
+                c.retina_rows = rows;
+                let cat = look(&c, vec![item(100.0 + d, 100.0, 0)], vec![]);
+                let cup = look(&c, vec![item(100.0 + d, 100.0, 1)], vec![]);
+                let diff: Vec<f32> = cat.iter().zip(&cup).skip(N_BODY).step_by(3).map(|(a, b)| (a - b).abs()).collect();
+                let max = diff.iter().cloned().fold(0.0f32, f32::max);
+                let big = diff.iter().filter(|&&x| x > 0.06).count();
+                eprintln!("eye {px}x{rows} dist {d}: max pixel diff {max:.3}, pixels differing by >2 noise sd: {big}");
+            }
+        }
+    }
+
+    #[test]
     fn photo_levels_show_photos_and_a_panorama() {
         let mut cfg = Config::at_level(24);
         cfg.retina_noise = 0.0;
