@@ -18,3 +18,22 @@
 ## Next
 - Same comparison at the cliffs the old levels hit: photos (old 22→23), camouflage.
 - Auto level with dials and a gradient, from all at 0, left running.
+
+## Up the shape dial with the gradient, then the photo cliff
+
+**Shape to 1.** Both lineages above went shape 0.55 → 0.8 → 1, with spread 0.8 throughout and 400k ticks per step. In total that is 1.2M ticks from old level 7 to shape 1 (items from 0.6 to 1).
+- Selectivity at the end: ×3.3 and ×2.6.
+- Probed frozen at exactly old level 20 (shape 1, no spread): ×3.0 and ×2.6.
+- Control probe (both kinds look alike): ×0.89 and ×0.92, so they read the pattern.
+- The old numbered ladder (levels 8 → 20) took about ten steps of 400–800k ticks to reach ×2.7–3.7, and lost one of its two lineages on the way.
+
+**Photo.** From those shape-1 worlds, 400k ticks per step:
+| | uniform (spread 0) | gradient (spread 0.8) |
+|---|---|---|
+| jump 0 → 0.8 | both seeds collapse | both seeds collapse |
+| 0 → 0.4 | ×2.6, ×1.8, no newcomers | ×2.0, ×1.8, no newcomers |
+| then 0.4 → 0.7 | seed 1 holds at ×1.4 (population ~215); seed 2 collapses | seed 1 sinks to ×1.1, population 239 → 126, newcomers again; seed 2 collapses |
+
+So the gradient rescues **shape** jumps but not the **photo cliff**. That fits the old diagnosis. On the photo levels the problem was never surviving a jump: while the pattern still works, nothing selects for reading the photo. A gradient keeps pattern-heavy items on the easy side, so it doesn't change that. The targeted fix is still decoys (`pattern_swap`, a plain setting that works with dials).
+
+Fix found on the way: `probe --control` did nothing with dials on (the items' look came from the dials). It now drops the dials first.

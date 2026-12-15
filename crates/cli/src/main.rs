@@ -353,6 +353,11 @@ fn probe(args: &[String]) {
 /// no wobble, no decoys. Whatever selectivity is left then does not come
 /// from seeing the items.
 fn lookalike(cfg: &mut Config) {
+    // With dials, the items' look comes from the dials: drop them, keeping
+    // the plain settings they made (the probe's world has no spread), so
+    // the lines below apply.
+    cfg.dials = None;
+    cfg.camo[1] = cfg.camo[0];
     cfg.colour_b = cfg.colour_a;
     cfg.banded_b = false;
     cfg.core_a = None;
