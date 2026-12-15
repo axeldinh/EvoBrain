@@ -37,3 +37,5 @@
 So the gradient rescues **shape** jumps but not the **photo cliff**. That fits the old diagnosis. On the photo levels the problem was never surviving a jump: while the pattern still works, nothing selects for reading the photo. A gradient keeps pattern-heavy items on the easy side, so it doesn't change that. The targeted fix is still decoys (`pattern_swap`, a plain setting that works with dials).
 
 Fix found on the way: `probe --control` did nothing with dials on (the items' look came from the dials). It now drops the dials first.
+
+**Decoys at the cliff.** From the photo-0.4 worlds (uniform) to photo 0.7 with 30% decoys (`pattern_swap=0.3`), 400k ticks: both seeds collapse (×1.0, population at the floor, decoy and honest accuracy both 0.50). That includes seed 1, which held photo 0.7 without decoys. Two pressures at once is too much. Next: small automatic steps (auto level with dials moves 0.05 at a time) left running for millions of ticks, on the phone or the Mac.
