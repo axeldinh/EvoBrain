@@ -127,8 +127,41 @@ The genome does not list synapses. It holds rules for growing a brain:
   left alive, all newcomers are random. (Stat: share of the living that
   descend from a random newcomer.)
 
-### Levels: a world that gets harder, by hand or by itself
-The **Level** button in the app (or `--level N` in the CLI) changes the
+### Dials: a world that gets harder, by hand or by itself
+Five dials, each from 0 (easy) to 1 (hardest), set the world (Settings ›
+Dials; CLI `--dials shape=0.5,motion=0.2`). They replace the numbered
+levels below, which were the rungs of these same ladders:
+
+| Dial | 0 → 1 | Old levels it covers |
+|---|---|---|
+| Shape | lighter food vs darker poison → the same greys in a different order | 7–20 (their greys, sizes, poison and brain costs, interpolated) |
+| Motion | still → drifting (0.5: all drift) → poison also seen swaying (1) | 32–36 |
+| Bites | touching feeds 1 − bites; outlining (mouth bites) takes over, biting background costs | 37–40 |
+| Camouflage | items take on the brick wall's texture, food first (0.5), then poison; the wall fades in | 42–43 |
+| Photo | the patterns blend into real photos (cat vs cup) | 21–24 |
+
+All at 0 is old level 7; shape at k/13 is exactly old level 7 + k.
+Any dial but shape above 0 also makes the world gentler the way the old
+photo and motion levels did (poison 45, food twice as fast), faded in over
+the dial's first quarter. The agents stay when a dial moves.
+
+**Map gradient** (Settings › Dials › Map gradient; CLI `--spread X`): the
+dials vary across the map. An item is born `spread × (x / width − ½)` dials
+harder than the setting, on every dial in play (above 0, or the next one
+auto level will raise): easy on the left edge, hard on the right. Instead
+of the whole world jumping a step, lineages can creep towards harder
+ground when they are ready, and the easy side keeps feeding them while
+they do. Stats (Eyes page): accuracy on items born on the easy and hard
+half, and the share of meals eaten on the hard half.
+
+**Auto level** with dials raises the next dial in the order shape →
+motion → bites → camouflage → photo by 0.05 when the population has
+settled, and steps back on a collapse (as below).
+
+### Old numbered levels (presets)
+The old levels are still there (Settings › Old numbered levels; CLI
+`--level N`), for older saves and to repeat old runs; picking one turns
+the dials off. A level changes the
 world while the agents stay, so a lineage that copes with one level gets a
 chance at the next. Or turn on **Auto level** (below) and let the world
 raise it when the population is ready. Levels only change what things look like and how the

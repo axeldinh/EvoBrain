@@ -7,6 +7,7 @@ use crate::brain::Brain;
 use crate::config::Config;
 use crate::genome::{Eye, Genome, N_BODY, N_SENSES};
 use crate::motion::MotionEye;
+use crate::config::ItemLook;
 use crate::photo::Photo;
 use crate::rng::Rng;
 use crate::stats::{Stats, Window};
@@ -34,6 +35,10 @@ pub struct Food {
     /// Share of the item not eaten yet (bites take part of it).
     #[serde(default = "full")]
     pub left: f32,
+    /// How many dials harder (negative: easier) this item is than the
+    /// world's setting, from where it was born (`Config::dial_spread`).
+    #[serde(default)]
+    pub lean: f32,
 }
 
 fn full() -> f32 {
@@ -52,6 +57,7 @@ impl Default for Food {
             decoy: false,
             still: false,
             left: 1.0,
+            lean: 0.0,
         }
     }
 }
@@ -73,7 +79,8 @@ pub const SAVE_VERSION: u32 = 2;
 /// wobbling kind-B item sways side to side across its course (see
 /// `Config::wobble_b`).
 pub fn seen_pos(cfg: &Config, f: &Food, tick: u64) -> (f32, f32) {
-    if cfg.wobble_b <= 0.0 || f.kind != 1 {
+    let wobble = item_look(cfg, f).map(|l| l.wobble_b).unwrap_or(cfg.wobble_b);
+    if wobble <= 0.0 || f.kind != 1 {
         return (f.x, f.y);
     }
     let v = (f.vx * f.vx + f.vy * f.vy).sqrt();
@@ -84,7 +91,7 @@ pub fn seen_pos(cfg: &Config, f: &Food, tick: u64) -> (f32, f32) {
         (1.0, 0.0)
     };
     let phase = std::f32::consts::PI * (f.shade[2] + 1.0);
-    let k = cfg.wobble_b
+    let k = wobble
         * (std::f32::consts::TAU * tick as f32 / crate::config::WOBBLE_PERIOD + phase).sin();
     (
         (f.x + k * px).rem_euclid(cfg.width),
@@ -98,7 +105,25 @@ pub fn pattern_kind(f: &Food) -> u8 {
     f.kind ^ (f.decoy as u8)
 }
 
+/// What this item looks like with dials on (its own dials, leaned by
+/// where it was born); `None` without dials.
+pub fn item_look(cfg: &Config, f: &Food) -> Option<ItemLook> {
+    cfg.item_dials(f.lean).map(|d| ItemLook::at(&d))
+}
+
+/// An item's lean across the map: easy on the left, hard on the right.
+pub fn lean_at(cfg: &Config, x: f32) -> f32 {
+    if cfg.dials.is_none() || cfg.dial_spread <= 0.0 {
+        return 0.0;
+    }
+    cfg.dial_spread * (x / cfg.width.max(1.0) - 0.5)
+}
+
 pub fn food_colour(cfg: &Config, f: &Food) -> [f32; 3] {
+    if let Some(l) = item_look(cfg, f) {
+        let g = l.kinds[pattern_kind(f) as usize].rim;
+        return std::array::from_fn(|c| (g + f.shade[c] * cfg.colour_jitter).clamp(0.0, 1.0));
+    }
     let base = if pattern_kind(f) == 0 {
         cfg.colour_a
     } else {
@@ -119,6 +144,19 @@ pub fn is_banded(cfg: &Config, f: &Food) -> bool {
 /// The colour of an item's middle (`core_width` of it), if it differs from
 /// its rim: kind B's dark spot, or kind A's own middle (`core_a`).
 pub fn core_colour(cfg: &Config, f: &Food) -> Option<[f32; 3]> {
+    if let Some(l) = item_look(cfg, f) {
+        let k = l.kinds[pattern_kind(f) as usize];
+        if (k.spot - k.rim).abs() <= 1e-4 {
+            return None;
+        }
+        let rim = food_colour(cfg, f);
+        // The spot keeps the rim's jitter, scaled like the old dark core.
+        return Some(if k.rim > 0.0 {
+            rim.map(|x| (x * k.spot / k.rim).clamp(0.0, 1.0))
+        } else {
+            [k.spot; 3]
+        });
+    }
     if is_banded(cfg, f) {
         Some(food_colour(cfg, f).map(|x| x * cfg.core_darkness))
     } else if pattern_kind(f) == 0 {
@@ -273,6 +311,9 @@ pub struct World {
     /// Auto level (`cfg.auto_level`): samples and decisions.
     #[serde(default)]
     pub auto: crate::auto::AutoLevel,
+    /// Dials before auto level's last step up (to go back on a collapse).
+    #[serde(default)]
+    pub dials_before: Option<crate::config::Dials>,
 }
 
 /// Uniform grid over item positions, rebuilt each tick.
@@ -378,6 +419,7 @@ impl World {
             regrow_budget: 0.0,
             stats: Stats::default(),
             auto: Default::default(),
+            dials_before: None,
         }
     }
 
@@ -398,6 +440,7 @@ impl World {
             regrow_budget: 0.0,
             stats: Stats::default(),
             auto: Default::default(),
+            dials_before: None,
         };
         w.fit_rocks();
         for _ in 0..w.cfg.initial_population {
@@ -424,7 +467,9 @@ impl World {
             decoy: false,
             still: false,
             left: 1.0,
+            lean: 0.0,
         };
+        f.lean = lean_at(cfg, f.x);
         Self::roll_traits(cfg, &mut f, rng);
         f
     }
@@ -433,7 +478,8 @@ impl World {
     /// 0 or 1, so older levels replay as before).
     fn roll_traits(cfg: &Config, f: &mut Food, rng: &mut Rng) {
         f.decoy = cfg.pattern_swap > 0.0 && rng.chance(cfg.pattern_swap);
-        f.still = cfg.moving_share < 1.0 && !rng.chance(cfg.moving_share);
+        let moving = item_look(cfg, f).map(|l| l.moving_share).unwrap_or(cfg.moving_share);
+        f.still = moving < 1.0 && !rng.chance(moving);
         if f.still {
             f.vx = 0.0;
             f.vy = 0.0;
@@ -449,6 +495,7 @@ impl World {
             let s = cfg.food_speed * self.rng.range(0.5, 1.5);
             f.vx = a.cos() * s;
             f.vy = a.sin() * s;
+            f.lean = lean_at(cfg, f.x);
             Self::roll_traits(cfg, f, &mut self.rng);
         }
     }
@@ -468,6 +515,31 @@ impl World {
 
     /// Switch the environment to another level (see `Config::apply_level`).
     /// The agents stay: they have to cope with the new world.
+    /// Set the dials (turning them on): the agents stay, as with a level.
+    pub fn set_dials(&mut self, d: crate::config::Dials) {
+        self.cfg.set_dials(d);
+        self.dials_before = None;
+        self.fit_rocks();
+        self.refit_food();
+        self.stats.level_changes += 1;
+    }
+
+    /// After the dials or the spread were changed in `cfg` directly (the
+    /// app's settings): rocks, items' lean, drift and decoys follow.
+    pub fn dials_changed(&mut self) {
+        self.dials_before = None;
+        self.fit_rocks();
+        self.refit_food();
+    }
+
+    /// Re-read the map gradient after `dial_spread` changed.
+    pub fn refit_lean(&mut self) {
+        let cfg = &self.cfg;
+        for f in self.food.iter_mut() {
+            f.lean = lean_at(cfg, f.x);
+        }
+    }
+
     pub fn set_level(&mut self, level: u8) {
         self.cfg.apply_level(level);
         self.fit_rocks();
@@ -691,7 +763,8 @@ impl World {
                         self.good_kind,
                     ) {
                         let f = &self.food[b.item as usize];
-                        let (kind, decoy, moving) = (f.kind, f.decoy, f.vx != 0.0 || f.vy != 0.0);
+                        let (kind, decoy, moving, lean) =
+                            (f.kind, f.decoy, f.vx != 0.0 || f.vy != 0.0, f.lean);
                         if b.inter > 0 {
                             let good = kind == self.good_kind;
                             self.stats.record_meal(
@@ -702,6 +775,7 @@ impl World {
                                 a.speed,
                                 decoy,
                                 moving,
+                                lean,
                             );
                             a.taste[kind as usize] = 1.0;
                             if good {
@@ -738,7 +812,8 @@ impl World {
             if let Some(i) = hit {
                 eaten[i as usize] = true;
                 let f = &self.food[i as usize];
-                let (kind, decoy, moving) = (f.kind, f.decoy, f.vx != 0.0 || f.vy != 0.0);
+                let (kind, decoy, moving, lean) =
+                    (f.kind, f.decoy, f.vx != 0.0 || f.vy != 0.0, f.lean);
                 let good = kind == self.good_kind;
                 self.stats.record_meal(
                     good,
@@ -748,6 +823,7 @@ impl World {
                     a.speed,
                     decoy,
                     moving,
+                    lean,
                 );
                 a.taste[kind as usize] = 1.0;
                 // Touching gives `contact_share` of the value (all of it
@@ -914,7 +990,29 @@ impl World {
                 self.auto.boosted(self.tick);
                 return;
             }
-            crate::auto::Action::Up(l) | crate::auto::Action::Down(l) => l,
+            crate::auto::Action::Up(l) | crate::auto::Action::Down(l) => {
+                if let Some(d) = self.cfg.dials {
+                    // Dials: up = the frontier dial one step further; down
+                    // = back to the dials before that step.
+                    let next = match action {
+                        crate::auto::Action::Up(_) => {
+                            self.dials_before = Some(d);
+                            let mut n = d;
+                            if let Some(f) = d.frontier() {
+                                n.set(f, d.get(f) + crate::config::DIAL_STEP);
+                            }
+                            n
+                        }
+                        _ => self.dials_before.take().unwrap_or(d),
+                    };
+                    self.cfg.set_dials(next);
+                    self.fit_rocks();
+                    self.refit_food();
+                    self.auto.changed_to(self.cfg.level, self.tick);
+                    return;
+                }
+                l
+            }
         };
         self.cfg.apply_level(level);
         self.fit_rocks();
@@ -1251,7 +1349,9 @@ fn render_retina_scan(
     let mut hit_id = [u32::MAX; MAX_RAYS];
     // Camouflaged items (photo slot 2 + kind): where in the panorama their
     // own patch starts (x, y in [0,1]).
-    let mut camo_off = [(0.0f32, 0.0f32); MAX_RAYS];
+    // Per ray hitting an item: its camouflage patch's place in the panorama
+    // (x, y in [0,1]), and how much photo and camouflage it shows.
+    let mut camo_off = [(0.0f32, 0.0f32, 0.0f32, 0.0f32); MAX_RAYS];
     let photos: [Option<&Photo>; 2] = [
         cfg.photo_a.as_deref().and_then(|n| cfg.photo(n)),
         cfg.photo_b.as_deref().and_then(|n| cfg.photo(n)),
@@ -1267,7 +1367,7 @@ fn render_retina_scan(
          oy: f32,
          r: f32,
          id: u32,
-         look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>, (f32, f32))| {
+         look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>, (f32, f32, f32, f32))| {
             checked += 1;
             let dx = wrap_delta(ox - x, cfg.width);
             let dy = wrap_delta(oy - y, cfg.height);
@@ -1330,23 +1430,24 @@ fn render_retina_scan(
         let (fx, fy) = scene.food_pos[i as usize];
         draw(fx, fy, cfg.item_radius, i, &|| {
             let k = f.kind.min(1);
-            if cfg.camo[k as usize] && panorama.is_some() {
-                // Its own patch of the panorama, from its own shade.
-                let off = ((f.shade[0] + 1.0) * 0.5, (f.shade[1] + 1.0) * 0.5);
-                return (food_colour(cfg, f), None, Some(2 + k), off);
-            }
+            let (pm, cm) = match item_look(cfg, f) {
+                Some(l) => (l.photo_mix, l.camo[k as usize]),
+                None => (cfg.photo_mix, if cfg.camo[k as usize] { 1.0 } else { 0.0 }),
+            };
+            // Its own patch of the panorama, from its own shade.
+            let off = ((f.shade[0] + 1.0) * 0.5, (f.shade[1] + 1.0) * 0.5, pm, cm);
             (
                 food_colour(cfg, f),
                 core_colour(cfg, f),
                 photos[k as usize].map(|_| k),
-                (0.0, 0.0),
+                off,
             )
         });
     });
     scene.rock_grid.in_box(bx0, by0, bx1, by1, |i| {
         let r = &scene.rocks[i as usize];
         draw(r.x, r.y, cfg.rock_radius, u32::MAX, &|| {
-            (rock_colour(cfg, r), None, None, (0.0, 0.0))
+            (rock_colour(cfg, r), None, None, (0.0, 0.0, 0.0, 0.0))
         });
     });
     // Middle row, per column: the food item on most of its rays.
@@ -1379,72 +1480,63 @@ fn render_retina_scan(
                         let theta = half - (k as f32 + 0.5) * step;
                         let az = (heading + theta).rem_euclid(TAU) / TAU;
                         let span = TAU * pano.height as f32 / pano.width as f32;
-                        [pano.sample(1.0 - az, 0.5 - phi / span); 3]
+                        let g = pano.sample(1.0 - az, 0.5 - phi / span);
+                        let m = cfg.panorama_mix.clamp(0.0, 1.0);
+                        if m >= 1.0 {
+                            [g; 3]
+                        } else {
+                            std::array::from_fn(|i| bg[i] + (g - bg[i]) * m)
+                        }
                     }
                     None => bg,
                 };
                 let c = match hit[k] {
-                    // Camouflage: a patch of the panorama, 32 panorama
-                    // pixels (degrees) square, at the item's own place in
-                    // it, seen through the disc; no haze (the wall has none).
-                    Some((u, w, _, _, Some(slot), _)) if slot >= 2 => {
-                        let middle = row == eye.mid();
-                        let v = if middle { 0.0 } else { phi / w };
-                        match panorama {
-                            Some(pano) if middle || u * u + v * v <= 1.0 => {
-                                let (ox, oy) = camo_off[k];
-                                let pw = 32.0 / pano.width as f32;
-                                let ph = (32.0 / pano.height as f32).min(1.0);
-                                let sx = (ox + (1.0 - u.clamp(-1.0, 1.0)) * 0.5 * pw).rem_euclid(1.0);
-                                let sy = oy * (1.0 - ph) + (1.0 - v.clamp(-1.0, 1.0)) * 0.5 * ph;
-                                [pano.sample(sx, sy); 3]
-                            }
-                            _ => back,
-                        }
-                    }
-                    // Photos: the picture through the disc, blended with
-                    // the item's own colours and spot (`photo_mix`).
-                    Some((u, w, rim, spot, Some(kind), bright)) => {
+                    Some((u, w, rim, spot, photo, bright)) => {
+                        // The middle row is exactly the 1D eye (every ray
+                        // that hits shows the item; the spot by angle
+                        // alone); other rows see the round disc.
                         let middle = row == eye.mid();
                         let v = if middle { 0.0 } else { phi / w };
                         let r2 = u * u + v * v;
-                        match photos[kind as usize] {
-                            Some(_) if !middle && r2 > 1.0 => back,
-                            Some(photo) => {
+                        if !middle && r2 > 1.0 {
+                            back
+                        } else {
+                            let in_spot = if middle {
+                                u.abs() < cfg.core_width
+                            } else {
+                                r2 < cw2
+                            };
+                            let mut col = match spot {
+                                Some(sc) if in_spot => sc,
+                                _ => rim,
+                            };
+                            let (ox, oy, pm, cm) = camo_off[k];
+                            // Photos: the picture through the disc, blended
+                            // with the item's own colours and spot.
+                            if let Some(photo) = photo.and_then(|kind| photos[kind as usize]) {
                                 // u grows to the left: mirror it so the
                                 // photo is seen the right way round.
                                 let ph = fade(photo.disc_sample(-u, v), bright);
-                                let in_spot = if middle {
-                                    u.abs() < cfg.core_width
-                                } else {
-                                    r2 < cw2
-                                };
-                                let pat = match spot {
-                                    Some(sc) if in_spot => sc,
-                                    _ => rim,
-                                };
-                                let m = cfg.photo_mix.clamp(0.0, 1.0);
-                                std::array::from_fn(|i| pat[i] * (1.0 - m) + ph[i] * m)
+                                let m = pm.clamp(0.0, 1.0);
+                                col = std::array::from_fn(|i| col[i] * (1.0 - m) + ph[i] * m);
                             }
-                            None => back,
-                        }
-                    }
-                    // The middle row: exactly the 1D eye (every ray that
-                    // hits shows the item; the spot by angle alone).
-                    Some((u, _, rim, spot, None, _)) if row == eye.mid() => match spot {
-                        Some(sc) if u.abs() < cfg.core_width => sc,
-                        _ => rim,
-                    },
-                    Some((u, w, rim, spot, None, _)) => {
-                        let v = phi / w;
-                        let r2 = u * u + v * v;
-                        if r2 > 1.0 {
-                            back
-                        } else {
-                            match spot {
-                                Some(sc) if r2 < cw2 => sc,
-                                _ => rim,
+                            // Camouflage: a patch of the panorama, 32
+                            // panorama pixels (degrees) square, at the
+                            // item's own place in it; no haze (the wall has
+                            // none).
+                            if cm > 0.0 {
+                                if let Some(pano) = panorama {
+                                    let pw = 32.0 / pano.width as f32;
+                                    let phh = (32.0 / pano.height as f32).min(1.0);
+                                    let sx = (ox + (1.0 - u.clamp(-1.0, 1.0)) * 0.5 * pw)
+                                        .rem_euclid(1.0);
+                                    let sy = oy * (1.0 - phh) + (1.0 - v.clamp(-1.0, 1.0)) * 0.5 * phh;
+                                    let g = pano.sample(sx, sy);
+                                    let m = cm.min(1.0);
+                                    col = std::array::from_fn(|i| col[i] * (1.0 - m) + g * m);
+                                }
                             }
+                            col
                         }
                     }
                     None => back,
@@ -2041,6 +2133,45 @@ mod tests {
         assert!(Config::at_level(43).wobble_b > 0.0);
         assert!(Config::at_level(44).bite_range > 0.0);
         eprintln!("camouflage gap {gc:.3}, plain {gp:.3}");
+    }
+
+    #[test]
+    fn dials_vary_across_the_map_and_auto_moves_them() {
+        use crate::config::{Dial, Dials};
+        let mut cfg = Config::with_dials(Dials { shape: 0.5, ..Dials::default() });
+        cfg.dial_spread = 0.6;
+        cfg.initial_population = 10;
+        let w = World::new(cfg, 3);
+        // Items on the right lean harder: their greys are further along
+        // the ladder (kind A's rim darkens towards level 20's).
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for f in w.food.iter().filter(|f| f.kind == 0 && !f.decoy) {
+            let g = crate::world::item_look(&w.cfg, f).unwrap().kinds[0];
+            if f.x < 100.0 {
+                left.push(f.lean);
+            } else if f.x > 500.0 {
+                right.push(f.lean);
+            }
+            assert!((f.lean - lean_at(&w.cfg, f.x)).abs() < 1e-6);
+            let _ = g;
+        }
+        assert!(left.iter().all(|&l| l < -0.15) && right.iter().all(|&l| l > 0.15));
+        let easy = crate::config::ItemLook::at(&w.cfg.dials.unwrap().leaned(-0.3));
+        let hard = crate::config::ItemLook::at(&w.cfg.dials.unwrap().leaned(0.3));
+        assert_ne!(easy.kinds, hard.kinds);
+        // Auto level's step: the frontier dial one step up, and back.
+        let mut w = w;
+        let before = w.cfg.dials.unwrap();
+        w.dials_before = Some(before);
+        let mut up = before;
+        up.set(Dial::Shape, before.shape + crate::config::DIAL_STEP);
+        w.set_dials(up);
+        assert!((w.cfg.dials.unwrap().shape - 0.55).abs() < 1e-6);
+        assert_eq!(w.cfg.level, up.position());
+        // Saves keep the dials and the items' lean.
+        let back = World::from_json(&w.to_json()).unwrap();
+        assert_eq!(back.cfg.dials, w.cfg.dials);
+        assert_eq!(back.food[0].lean, w.food[0].lean);
     }
 
     #[test]

@@ -102,6 +102,21 @@ pub struct Config {
     /// moves together and the background's does not (common fate).
     #[serde(default)]
     pub camo: [bool; 2],
+    /// Dials (see [`Dials`]): when set, the world's look and pressures come
+    /// from five continuous settings instead of a numbered level, and
+    /// `level` is just the dials' position (for auto level and the stats).
+    #[serde(default)]
+    pub dials: Option<Dials>,
+    /// How much the dials vary across the map (0 = the same everywhere): an
+    /// item is born `dial_spread` × (x / width − ½) dials harder or easier
+    /// than the setting, on every dial in play. Easy on the left, hard on the
+    /// right: lineages can creep towards harder ground when ready.
+    #[serde(default)]
+    pub dial_spread: f32,
+    /// How much of the panorama shows behind things (1 = all of it, 0 = the
+    /// plain background); dials fade it in with camouflage.
+    #[serde(default = "one_f32")]
+    pub panorama_mix: f32,
     /// The retina's motion cells (see `motion`) work. Off: they stay
     /// silent (a control: does a lineage use them?).
     #[serde(default = "yes")]
@@ -220,6 +235,9 @@ impl Default for Config {
             photo_mix: 1.0,
             panorama: None,
             camo: [false; 2],
+            dials: None,
+            dial_spread: 0.0,
+            panorama_mix: 1.0,
             motion_cells: true,
             pattern_swap: 0.0,
             moving_share: 1.0,
@@ -452,6 +470,8 @@ impl Config {
     /// with one level has a chance at the next.
     pub fn apply_level(&mut self, level: u8) {
         let level = level.clamp(1, MAX_LEVEL);
+        self.dials = None;
+        self.panorama_mix = 1.0;
         let d = Config::default();
         self.level = level;
         self.colour_a = d.colour_a;
@@ -814,5 +834,375 @@ impl Config {
                 .filter(|n| (1..=MAX_LEVEL).contains(n))
                 .map(Self::at_level),
         }
+    }
+}
+
+
+/// The five dials. Each goes from 0 (easy) to 1 (the hardest version of
+/// that pressure); together they replace the numbered levels 7–44, which
+/// were the steps of these same ladders.
+///
+/// * `shape`: from "lighter vs darker than the ground" (old level 7) to
+///   "the same greys in a different order" (old level 20), through the old
+///   shape levels 8–19 in between (their greys, sizes, poison and brain
+///   costs, interpolated).
+/// * `photo`: the pattern blends into real photos (cat vs cup).
+/// * `motion`: items drift (up to 0.5: half of them, then all), then the
+///   poison kind also sways as it drifts (0.5–1).
+/// * `camo`: items take on the brick wall's texture, food first (0–0.5),
+///   then poison (0.5–1); the wall fades in behind everything.
+/// * `bites`: touching an item feeds less and less (1 − bites); biting
+///   (outlining) takes over, and biting background costs.
+///
+/// Any dial above 0 except shape also makes the world gentler the way the
+/// old photo and motion levels did (poison 45, food twice as fast), since
+/// at chance a lineage then breaks even instead of starving.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Dials {
+    #[serde(default)]
+    pub shape: f32,
+    #[serde(default)]
+    pub photo: f32,
+    #[serde(default)]
+    pub motion: f32,
+    #[serde(default)]
+    pub camo: f32,
+    #[serde(default)]
+    pub bites: f32,
+}
+
+/// Which dial.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dial {
+    Shape,
+    Photo,
+    Motion,
+    Camo,
+    Bites,
+}
+
+impl Dial {
+    pub const ALL: [Dial; 5] = [Dial::Shape, Dial::Photo, Dial::Motion, Dial::Camo, Dial::Bites];
+    /// The order auto level raises them in: shape first (it builds the
+    /// pattern readers everything else needs), then motion, bites and
+    /// camouflage (towards seeing and outlining what moves together), and
+    /// photos last.
+    pub const AUTO_ORDER: [Dial; 5] = [Dial::Shape, Dial::Motion, Dial::Bites, Dial::Camo, Dial::Photo];
+    pub fn name(self) -> &'static str {
+        match self {
+            Dial::Shape => "shape",
+            Dial::Photo => "photo",
+            Dial::Motion => "motion",
+            Dial::Camo => "camouflage",
+            Dial::Bites => "bites",
+        }
+    }
+}
+
+/// One auto-level step on a dial.
+pub const DIAL_STEP: f32 = 0.05;
+
+impl Dials {
+    pub fn get(&self, d: Dial) -> f32 {
+        match d {
+            Dial::Shape => self.shape,
+            Dial::Photo => self.photo,
+            Dial::Motion => self.motion,
+            Dial::Camo => self.camo,
+            Dial::Bites => self.bites,
+        }
+    }
+    pub fn set(&mut self, d: Dial, v: f32) {
+        let v = v.clamp(0.0, 1.0);
+        match d {
+            Dial::Shape => self.shape = v,
+            Dial::Photo => self.photo = v,
+            Dial::Motion => self.motion = v,
+            Dial::Camo => self.camo = v,
+            Dial::Bites => self.bites = v,
+        }
+    }
+    /// The dial auto level raises next: the first in `AUTO_ORDER` not at 1.
+    pub fn frontier(&self) -> Option<Dial> {
+        Dial::AUTO_ORDER.into_iter().find(|&d| self.get(d) < 1.0 - 1e-4)
+    }
+    /// The dials' position as one number (steps of `DIAL_STEP`, summed):
+    /// what `Config::level` holds with dials on.
+    pub fn position(&self) -> u8 {
+        Dial::ALL
+            .iter()
+            .map(|&d| (self.get(d) / DIAL_STEP).round() as u32)
+            .sum::<u32>()
+            .min(255) as u8
+    }
+    /// The dials an item `lean` dials harder (negative: easier) sees: every
+    /// dial in play (above 0, or the frontier) moves by `lean`.
+    pub fn leaned(&self, lean: f32) -> Dials {
+        if lean == 0.0 {
+            return *self;
+        }
+        let front = self.frontier();
+        let mut d = *self;
+        for k in Dial::ALL {
+            if self.get(k) > 0.0 || Some(k) == front {
+                d.set(k, self.get(k) + lean);
+            }
+        }
+        d
+    }
+    /// One line, e.g. "shape 0.45 · motion 0.10".
+    pub fn describe(&self) -> String {
+        let on: Vec<String> = Dial::ALL
+            .iter()
+            .filter(|&&d| self.get(d) > 0.0)
+            .map(|&d| format!("{} {:.2}", d.name(), self.get(d)))
+            .collect();
+        if on.is_empty() {
+            "all at 0: lighter food, darker poison".into()
+        } else {
+            on.join(" · ")
+        }
+    }
+}
+
+/// Greys of an item kind: rim and middle spot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct KindLook {
+    pub rim: f32,
+    pub spot: f32,
+}
+
+/// One step of the shape ladder (old levels 7–20) as plain numbers.
+#[derive(Clone, Copy, Debug)]
+struct ShapeAnchor {
+    a: KindLook,
+    b: KindLook,
+    width: f32,
+    radius: f32,
+    jitter: f32,
+    poison: f32,
+    cost: f32,
+    speed: f32,
+}
+
+fn shape_anchors() -> &'static [ShapeAnchor] {
+    static A: std::sync::OnceLock<Vec<ShapeAnchor>> = std::sync::OnceLock::new();
+    A.get_or_init(|| {
+        let d = Config::default();
+        (FIRST_GREY_LEVEL..=20)
+            .map(|l| {
+                let c = Config::at_level(l);
+                let a_rim = c.colour_a[0];
+                let a_spot = c.core_a.map(|x| x[0]).unwrap_or(a_rim);
+                let b_rim = c.colour_b[0];
+                let b_spot = if c.banded_b { b_rim * c.core_darkness } else { b_rim };
+                ShapeAnchor {
+                    a: KindLook { rim: a_rim, spot: a_spot },
+                    b: KindLook { rim: b_rim, spot: b_spot },
+                    // Without spots the width does not show: use the first
+                    // spotted level's, so it does not jump.
+                    width: if c.banded_b || c.core_a.is_some() { c.core_width } else { 0.5 },
+                    radius: c.item_radius,
+                    jitter: c.colour_jitter,
+                    poison: c.poison_energy,
+                    cost: c.neuron_cost / d.neuron_cost,
+                    speed: c.food_speed,
+                }
+            })
+            .collect()
+    })
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn shape_at(s: f32) -> ShapeAnchor {
+    let an = shape_anchors();
+    let x = s.clamp(0.0, 1.0) * (an.len() - 1) as f32;
+    let i = (x.floor() as usize).min(an.len() - 2);
+    let t = x - i as f32;
+    let (p, q) = (an[i], an[i + 1]);
+    let kl = |a: KindLook, b: KindLook| KindLook {
+        rim: lerp(a.rim, b.rim, t),
+        spot: lerp(a.spot, b.spot, t),
+    };
+    ShapeAnchor {
+        a: kl(p.a, q.a),
+        b: kl(p.b, q.b),
+        width: lerp(p.width, q.width, t),
+        radius: lerp(p.radius, q.radius, t),
+        jitter: lerp(p.jitter, q.jitter, t),
+        poison: lerp(p.poison, q.poison, t),
+        cost: lerp(p.cost, q.cost, t),
+        speed: lerp(p.speed, q.speed, t),
+    }
+}
+
+/// What an item looks like at some dials: greys of each kind (before
+/// photos and camouflage), and how much photo and camouflage it shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ItemLook {
+    pub kinds: [KindLook; 2],
+    pub photo_mix: f32,
+    /// Camouflage per kind (A, B).
+    pub camo: [f32; 2],
+    /// How far a kind-B item is seen swaying.
+    pub wobble_b: f32,
+    /// Share of items that drift.
+    pub moving_share: f32,
+}
+
+impl ItemLook {
+    pub fn at(d: &Dials) -> ItemLook {
+        let sh = shape_at(d.shape);
+        ItemLook {
+            kinds: [sh.a, sh.b],
+            photo_mix: d.photo,
+            camo: [(2.0 * d.camo).min(1.0), (2.0 * d.camo - 1.0).max(0.0)],
+            wobble_b: 2.5 * (2.0 * d.motion - 1.0).max(0.0),
+            moving_share: if d.motion > 0.0 { (2.0 * d.motion).min(1.0) } else { 1.0 },
+        }
+    }
+}
+
+impl Config {
+    /// A world run by dials (all at `d`), on the greyscale path.
+    pub fn with_dials(d: Dials) -> Config {
+        let mut c = Config::default();
+        c.set_dials(d);
+        c
+    }
+
+    /// Turn dials on (or change them) and apply them.
+    pub fn set_dials(&mut self, d: Dials) {
+        self.dials = Some(d);
+        self.apply_dials();
+    }
+
+    /// Set one dial (turning dials on, from all at 0, if they were off).
+    pub fn set_dial(&mut self, which: Dial, v: f32) {
+        let mut d = self.dials.unwrap_or_default();
+        d.set(which, v);
+        self.set_dials(d);
+    }
+
+    /// Recompute every setting the dials drive from `self.dials` (no-op
+    /// without dials). Settings the dials do not drive (population, eye,
+    /// food amount, auto level…) are left alone.
+    pub fn apply_dials(&mut self) {
+        let Some(d) = self.dials else { return };
+        let base = Config::default();
+        // Start from the greyscale path's plain world (old level 7).
+        self.apply_level(FIRST_GREY_LEVEL);
+        self.dials = Some(d);
+        let sh = shape_at(d.shape);
+        let look = ItemLook::at(&d);
+        self.level = d.position();
+        self.colour_a = [sh.a.rim; 3];
+        self.core_a = (sh.a.spot - sh.a.rim).abs().gt(&1e-4).then_some([sh.a.spot; 3]);
+        self.colour_b = [sh.b.rim; 3];
+        self.banded_b = (sh.b.spot - sh.b.rim).abs() > 1e-4;
+        self.core_darkness = if sh.b.rim > 0.0 { sh.b.spot / sh.b.rim } else { 1.0 };
+        self.core_width = sh.width;
+        self.item_radius = sh.radius;
+        self.colour_jitter = sh.jitter;
+        self.poison_energy = sh.poison;
+        self.neuron_cost = base.neuron_cost * sh.cost;
+        self.synapse_cost = base.synapse_cost * sh.cost;
+        self.spike_cost = base.spike_cost * sh.cost;
+        self.food_speed = sh.speed;
+        // The gentler world of the old photo and motion levels, faded in
+        // over the first quarter of any other dial.
+        let other = d.photo.max(d.motion).max(d.camo).max(d.bites);
+        let g = (other / 0.25).min(1.0);
+        if g > 0.0 {
+            self.poison_energy = lerp(self.poison_energy, -45.0, g);
+            self.food_regrowth = base.food_regrowth * (1.0 + g);
+        }
+        // Photos.
+        if d.photo > 0.0 {
+            self.photo_a = Some("cat".into());
+            self.photo_b = Some("cup".into());
+        }
+        self.photo_mix = look.photo_mix;
+        // Motion.
+        if d.motion > 0.0 {
+            self.food_speed = self.food_speed.max(0.3);
+        }
+        self.moving_share = look.moving_share;
+        self.wobble_b = look.wobble_b;
+        // Camouflage: the wall fades in over the first fifth.
+        if d.camo > 0.0 {
+            self.panorama = Some("bricks".into());
+            self.panorama_mix = (d.camo / 0.2).min(1.0);
+        }
+        self.camo = [look.camo[0] > 0.0, look.camo[1] > 0.0];
+        // Bites (old levels 37–40: touching 60/40/20/0%, biting
+        // background 0/0.1/0.25/0.5).
+        if d.bites > 0.0 {
+            self.bite_range = 25.0;
+            self.contact_share = 1.0 - d.bites;
+            self.bite_cost = 0.5 * d.bites * d.bites;
+        }
+    }
+
+    /// The dials an item sees (with its lean across the map), if dials are on.
+    pub fn item_dials(&self, lean: f32) -> Option<Dials> {
+        self.dials.map(|d| d.leaned(lean))
+    }
+}
+
+#[cfg(test)]
+mod dial_tests {
+    use super::*;
+
+    #[test]
+    fn dials_follow_the_old_shape_ladder() {
+        // All at 0 = old level 7; shape at k/13 = old level 7 + k.
+        for k in 0..=13u8 {
+            let d = Dials { shape: k as f32 / 13.0, ..Dials::default() };
+            let c = Config::with_dials(d);
+            let old = Config::at_level(FIRST_GREY_LEVEL + k);
+            assert!((c.colour_a[0] - old.colour_a[0]).abs() < 1e-4, "level {}", 7 + k);
+            assert!((c.colour_b[0] - old.colour_b[0]).abs() < 1e-4, "level {}", 7 + k);
+            assert!((c.poison_energy - old.poison_energy).abs() < 1e-3);
+            assert!((c.item_radius - old.item_radius).abs() < 1e-4);
+            assert_eq!(c.core_a.is_some(), old.core_a.is_some(), "level {}", 7 + k);
+            assert!(c.greyscale);
+        }
+        // Halfway between two rungs: halfway between their greys.
+        let mid = Config::with_dials(Dials { shape: 12.5 / 13.0, ..Dials::default() });
+        let (a, b) = (Config::at_level(19), Config::at_level(20));
+        assert!((mid.colour_a[0] - (a.colour_a[0] + b.colour_a[0]) / 2.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn other_dials_and_position() {
+        let c = Config::with_dials(Dials { motion: 0.75, camo: 0.25, bites: 1.0, photo: 0.5, shape: 1.0 });
+        assert!(c.food_speed >= 0.3 && c.moving_share == 1.0 && c.wobble_b > 0.0);
+        assert_eq!(c.camo, [true, false]);
+        assert!(c.panorama.is_some() && c.panorama_mix == 1.0);
+        assert_eq!(c.contact_share, 0.0);
+        assert_eq!(c.photo_mix, 0.5);
+        assert_eq!(c.poison_energy, -45.0);
+        assert_eq!(c.level, 20 + 10 + 15 + 5 + 20);
+        let d = c.dials.unwrap();
+        assert_eq!(d.frontier(), Some(Dial::Motion));
+        // An old level turns dials off.
+        let mut c = c;
+        c.apply_level(5);
+        assert!(c.dials.is_none());
+    }
+
+    #[test]
+    fn lean_moves_only_dials_in_play() {
+        let d = Dials { shape: 0.5, motion: 0.0, ..Dials::default() };
+        let hard = d.leaned(0.2);
+        assert!((hard.shape - 0.7).abs() < 1e-6);
+        assert_eq!(hard.motion, 0.0, "motion is not in play (shape is the frontier)");
+        let d = Dials { shape: 1.0, ..Dials::default() };
+        assert!((d.leaned(0.1).motion - 0.1).abs() < 1e-6, "the frontier is in play");
+        assert_eq!(d.leaned(-0.1).motion, 0.0);
     }
 }
