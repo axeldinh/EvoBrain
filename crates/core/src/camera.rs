@@ -142,6 +142,9 @@ pub struct Watcher {
     pub session: Session,
     /// Eye columns the mouth bites now (empty without a mouth).
     pub bite: Vec<bool>,
+    /// Motion cells (see `motion`), and the gaze they saw last tick.
+    pub motion: crate::motion::MotionEye,
+    pub last_gaze: Gaze,
 }
 
 /// A live teaching session: the user taps the object in the picture (a
@@ -193,7 +196,7 @@ impl Watcher {
     pub fn new(agent: &Agent, cfg: &Config) -> Watcher {
         let eye = cfg.eye();
         let px = eye.cols;
-        let mut inputs = vec![0.0; crate::genome::n_inputs(eye.pixels())];
+        let mut inputs = vec![0.0; crate::genome::N_SENSES];
         inputs[0] = 0.5; // half hungry, no taste
         Watcher {
             genome: agent.genome.clone(),
@@ -211,6 +214,8 @@ impl Watcher {
             eye,
             session: Session::default(),
             bite: Vec::new(),
+            motion: Default::default(),
+            last_gaze: Gaze::default(),
         }
     }
 
@@ -286,8 +291,22 @@ impl Watcher {
                 self.gaze,
                 self.eye,
                 self.adapt,
-                &mut self.inputs[N_BODY..],
+                &mut self.inputs[N_BODY..N_BODY + self.eye.pixels() * 3],
             );
+            // Motion cells: undo the gaze's own pan and zoom (an efference
+            // copy), so only what changed in the frame fires.
+            let cols = self.eye.cols;
+            let now: Vec<f32> = (0..cols).map(|p| self.inputs[N_BODY + p * 3]).collect();
+            let (g, g0) = (self.gaze, self.last_gaze);
+            self.motion.update(
+                &now,
+                |p| {
+                    let fx = g.x - g.width / 2.0 + g.width * (p as f32 + 0.5) / cols as f32;
+                    (fx - (g0.x - g0.width / 2.0)) / (g0.width / cols as f32) - 0.5
+                },
+                &mut self.inputs,
+            );
+            self.last_gaze = self.gaze;
             let m = self.brain.step(
                 &self.genome,
                 &self.inputs,

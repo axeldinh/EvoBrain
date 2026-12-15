@@ -29,6 +29,39 @@ pub const BODY_INPUTS: [&str; 3] = ["hunger", "taste A", "taste B"];
 pub const N_BODY: usize = BODY_INPUTS.len();
 pub const CHANNELS: [&str; 3] = ["red", "green", "blue"];
 
+/// Motion cells: besides its pixels, the eye's middle row has two
+/// *transient* cells per column, as real retinas do: one fires when that
+/// spot of the world gets brighter, one when it gets darker, since the last
+/// tick, after the eye's own turning is undone (see [`crate::motion`]).
+/// Still things are silent; things that move, and their edges, light up.
+/// Only sensor sheets read them (channels 3 and 4).
+pub const MOTION: [&str; 2] = ["brightening", "darkening"];
+/// The biggest eye: columns (`retina_pixels`) and rows (`retina_rows`).
+pub const MAX_EYE_COLS: usize = 64;
+pub const MAX_EYE_ROWS: usize = 15;
+/// Motion inputs sit after room for the biggest eye's pixels, so their
+/// places never move when the eye changes under a living population.
+pub const MOTION_BASE: usize = N_BODY + MAX_EYE_COLS * MAX_EYE_ROWS * 3;
+/// Length of the world-value vector the world and the camera fill.
+pub const N_SENSES: usize = MOTION_BASE + MAX_EYE_COLS * MOTION.len();
+/// Channels a sensor sheet can read: red, green, blue, brightening,
+/// darkening.
+pub const SHEET_CHANNELS: usize = CHANNELS.len() + MOTION.len();
+
+/// The motion input for an eye column (`kind` 0 = brightening, 1 =
+/// darkening).
+pub fn motion_input(col: usize, kind: usize) -> usize {
+    MOTION_BASE + col.min(MAX_EYE_COLS - 1) * 2 + kind.min(1)
+}
+
+/// (column, kind) for a motion input, `None` otherwise.
+pub fn input_motion(input: usize) -> Option<(usize, usize)> {
+    input
+        .checked_sub(MOTION_BASE)
+        .filter(|&k| k < MAX_EYE_COLS * 2)
+        .map(|k| (k / 2, k % 2))
+}
+
 /// Total number of inputs for a retina of `px` pixels (all rows).
 pub fn n_inputs(px: usize) -> usize {
     N_BODY + px * CHANNELS.len()
@@ -85,14 +118,20 @@ impl Eye {
 
 /// (pixel, channel) for a retina input, `None` for a body input.
 pub fn input_pixel(input: usize) -> Option<(usize, usize)> {
+    if input >= MOTION_BASE {
+        return None;
+    }
     input
         .checked_sub(N_BODY)
         .map(|k| (k / CHANNELS.len(), k % CHANNELS.len()))
 }
 
 pub fn input_name(input: usize) -> String {
+    if let Some((col, k)) = input_motion(input) {
+        return format!("column {} {}", col + 1, MOTION[k]);
+    }
     match input_pixel(input) {
-        None => BODY_INPUTS[input].to_owned(),
+        None => BODY_INPUTS.get(input).copied().unwrap_or("?").to_owned(),
         Some((p, c)) => format!("pixel {} {}", p + 1, CHANNELS[c]),
     }
 }
@@ -188,7 +227,7 @@ pub fn mouth_neuron(t: &NeuronType, k: usize, eye: Eye) -> (usize, (f32, f32)) {
 /// its neurons fill the rows one after the other.
 pub fn sheet_neuron(t: &NeuronType, k: usize, eye: Eye) -> (usize, (f32, f32)) {
     let c = match t.role {
-        Role::Sheet(c) => (c as usize).min(CHANNELS.len() - 1),
+        Role::Sheet(c) => (c as usize).min(SHEET_CHANNELS - 1),
         _ => 0,
     };
     let n = (t.count as usize).max(1);
@@ -200,7 +239,12 @@ pub fn sheet_neuron(t: &NeuronType, k: usize, eye: Eye) -> (usize, (f32, f32)) {
     let col = ((u * eye.cols as f32) as usize).min(eye.cols - 1);
     // Rows centred on the middle row.
     let row = (eye.mid() + ri).saturating_sub(rows / 2).min(eye.rows - 1);
-    let input = N_BODY + eye.slot(col, row) * CHANNELS.len() + c;
+    // Motion cells only on the middle row.
+    let (input, row) = if c >= CHANNELS.len() {
+        (motion_input(col, c - CHANNELS.len()), eye.mid())
+    } else {
+        (N_BODY + eye.slot(col, row) * CHANNELS.len() + c, row)
+    };
     let off = row as f32 - eye.mid() as f32;
     (
         input,
@@ -431,7 +475,7 @@ impl Genome {
 
     /// A new sensor sheet of `count` columns on a random stretch of the eye.
     fn new_sheet(&mut self, count: u16, rng: &mut Rng) -> NeuronType {
-        let mut t = self.new_type(Role::Sheet(rng.below(CHANNELS.len()) as u8), count, 1, rng);
+        let mut t = self.new_type(Role::Sheet(rng.below(SHEET_CHANNELS) as u8), count, 1, rng);
         let centre = rng.f32();
         let half = rng.range(0.1, 0.5);
         t.eye_from = clamp(centre - half, 0.0, 1.0);
@@ -690,7 +734,9 @@ impl Genome {
                     t.y = clamp(centre, 0.0, 1.0);
                 }
                 if rng.chance(0.005) {
-                    t.role = Role::Sheet(((c as usize + 1 + rng.below(2)) % CHANNELS.len()) as u8);
+                    t.role = Role::Sheet(
+                        ((c as usize + 1 + rng.below(SHEET_CHANNELS - 1)) % SHEET_CHANNELS) as u8,
+                    );
                 }
                 // Rows (they only count where the eye has them).
                 if rng.chance(0.01) {
@@ -942,6 +988,7 @@ mod tests {
         let mut g = Genome::random(&mut rng, 12);
         let mut t = g.new_sheet(12, &mut rng);
         (t.eye_from, t.eye_to, t.rows) = (0.0, 1.0, 3);
+        t.role = Role::Sheet(0);
         let rows: std::collections::BTreeSet<usize> = (0..12)
             .map(|k| e.place(input_pixel(sheet_neuron(&t, k, e).0).unwrap().0).1)
             .collect();

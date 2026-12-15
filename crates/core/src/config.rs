@@ -102,6 +102,10 @@ pub struct Config {
     /// moves together and the background's does not (common fate).
     #[serde(default)]
     pub camo: [bool; 2],
+    /// The retina's motion cells (see `motion`) work. Off: they stay
+    /// silent (a control: does a lineage use them?).
+    #[serde(default = "yes")]
+    pub motion_cells: bool,
     /// The world's own photos (e.g. added with `evobrain run --photo-a`).
     #[serde(default)]
     pub custom_photos: Vec<crate::photo::Photo>,
@@ -216,6 +220,7 @@ impl Default for Config {
             photo_mix: 1.0,
             panorama: None,
             camo: [false; 2],
+            motion_cells: true,
             pattern_swap: 0.0,
             moving_share: 1.0,
             wobble_b: 0.0,
@@ -409,6 +414,10 @@ pub fn level_info(level: u8) -> (&'static str, &'static str) {
             "Camouflaged drifting food, eaten mostly by outlining it",
         ),
     }
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn one_row() -> usize {

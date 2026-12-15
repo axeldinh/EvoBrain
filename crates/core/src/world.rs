@@ -5,7 +5,8 @@
 
 use crate::brain::Brain;
 use crate::config::Config;
-use crate::genome::{n_inputs, Eye, Genome, N_BODY};
+use crate::genome::{Eye, Genome, N_BODY, N_SENSES};
+use crate::motion::MotionEye;
 use crate::photo::Photo;
 use crate::rng::Rng;
 use crate::stats::{Stats, Window};
@@ -206,9 +207,18 @@ pub struct Agent {
     pub ate_good: u32,
     pub ate_bad: u32,
     pub children: u32,
-    /// Every world value seen on the last tick (body inputs, then the
-    /// retina, see `genome::input_name`).
+    /// Every world value seen on the last tick (body inputs, the retina,
+    /// then the motion cells; see `genome::input_name`). Not saved: it is
+    /// seen again on the next tick.
+    #[serde(skip_serializing, default)]
     pub last_sensors: Vec<f32>,
+    /// Motion cells' memory, and the heading and eye rows they saw last.
+    #[serde(default)]
+    pub motion: MotionEye,
+    #[serde(default)]
+    pub last_heading: f32,
+    #[serde(skip)]
+    pub sense_rows: usize,
     /// Eye work in this life: items checked (near the view) and items
     /// drawn (in view, nearer than what was there), for the stats.
     #[serde(default)]
@@ -547,6 +557,9 @@ impl World {
             ate_bad: 0,
             children: 0,
             last_sensors: Vec::new(),
+            motion: MotionEye::default(),
+            last_heading: 0.0,
+            sense_rows: 0,
             eye_checked: 0,
             eye_drawn: 0,
             seen: Vec::new(),
@@ -957,8 +970,18 @@ const MAX_RAYS: usize = 256;
 /// Fill `a.last_sensors`: hunger, two taste pulses, then the retina.
 fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
     let eye = Eye::new(cfg.retina_pixels.min(MAX_RAYS / SUB_RAYS), cfg.retina_rows);
-    a.last_sensors.clear();
-    a.last_sensors.resize(n_inputs(eye.pixels()), 0.0);
+    // The vector keeps room for the biggest eye; it is cleared only when
+    // the eye changes (the renderer overwrites every pixel it has).
+    if a.last_sensors.len() != N_SENSES || a.sense_rows != eye.rows {
+        a.last_sensors.clear();
+        a.last_sensors.resize(N_SENSES, 0.0);
+        // A change of eye (not a resumed save) starts the motion cells over.
+        if a.sense_rows != 0 && a.sense_rows != eye.rows {
+            a.motion.reset();
+        }
+        a.sense_rows = eye.rows;
+    }
+    let retina_end = N_BODY + eye.pixels() * 3;
     let s = &mut a.last_sensors;
     s[0] = (1.0 - a.energy / cfg.max_energy).clamp(0.0, 1.0);
     s[1] = a.taste[0];
@@ -970,7 +993,7 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
         scene,
         cfg,
         eye,
-        &mut s[N_BODY..],
+        &mut s[N_BODY..retina_end],
         &mut a.seen,
     );
     a.eye_checked += checked as u64;
@@ -983,7 +1006,7 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
     }
     if cfg.greyscale {
         // One brightness per pixel (and one noise draw), on all channels.
-        for p in s[N_BODY..].chunks_exact_mut(3) {
+        for p in s[N_BODY..retina_end].chunks_exact_mut(3) {
             let mut v = luminance([p[0], p[1], p[2]]);
             if cfg.retina_noise > 0.0 {
                 v = (v + cfg.retina_noise * a.rng.normal()).clamp(0.0, 1.0);
@@ -991,10 +1014,25 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
             p.fill(v);
         }
     } else if cfg.retina_noise > 0.0 {
-        for v in s[N_BODY..].iter_mut() {
+        for v in s[N_BODY..retina_end].iter_mut() {
             *v = (*v + cfg.retina_noise * a.rng.normal()).clamp(0.0, 1.0);
         }
     }
+    // Motion cells: compare the middle row with last tick's, slid by the
+    // angle the body turned (column p looks where column p - turn/pixel
+    // looked before).
+    let cols = eye.cols;
+    let now: Vec<f32> = (0..cols)
+        .map(|p| luminance([s[N_BODY + p * 3], s[N_BODY + p * 3 + 1], s[N_BODY + p * 3 + 2]]))
+        .collect();
+    let pix = 2.0 * cfg.eye_half_fov / cols as f32;
+    let slide = angle_diff(a.heading - a.last_heading) / pix;
+    if cfg.motion_cells {
+        a.motion.update(&now, |p| p as f32 - slide, s);
+    } else {
+        a.motion.update(&now, |_| f32::NAN, s);
+    }
+    a.last_heading = a.heading;
 }
 
 /// One bite: the target item and how well the bite fitted it.
@@ -1606,6 +1644,9 @@ mod tests {
             ate_bad: 0,
             children: 0,
             last_sensors: Vec::new(),
+            motion: MotionEye::default(),
+            last_heading: 0.0,
+            sense_rows: 0,
             eye_checked: 0,
             eye_drawn: 0,
             seen: Vec::new(),
@@ -1637,7 +1678,10 @@ mod tests {
             rock_grid: &rg,
         };
         sense(&mut agent, &scene, cfg);
-        agent.last_sensors
+        // Body and retina only (the motion cells have their own tests).
+        let mut s = agent.last_sensors;
+        s.truncate(crate::genome::n_inputs(cfg.eye().pixels()));
+        s
     }
 
     fn item(x: f32, y: f32, kind: u8) -> Food {
@@ -1724,7 +1768,7 @@ mod tests {
         let px = cfg.retina_pixels;
         // Heading 0 = +x. Food at +y is counter-clockwise = left = pixel 0 side.
         let s = look(&cfg, vec![item(120.0, 125.0, 1)], vec![]);
-        assert_eq!(s.len(), n_inputs(px));
+        assert_eq!(s.len(), crate::genome::n_inputs(px));
         let p = brightest(&s, 2);
         assert!(p < px / 2, "blue item on the left, brightest pixel {p}");
         assert!(s[N_BODY + p * 3 + 2] > 0.3);

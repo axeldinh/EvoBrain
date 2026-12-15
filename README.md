@@ -26,6 +26,16 @@ The genome does not list synapses. It holds rules for growing a brain:
   selection removes them. Which pixels and colours a brain reads evolves.
   Retina sensors sit on the brain sheet in retina order, so short-reach
   wiring rules give local receptive fields.
+- **Motion cells**: as in real retinas, each column of the eye's middle
+  row also has two transient cells: one fires when that spot of the world
+  gets brighter since the last tick, one when it gets darker. The angle the
+  body just turned is undone first (the brain's own motor command
+  predicts how the view slides: an efference copy), so a still world is
+  silent and what moves lights up. A sensor sheet can read them (channels
+  4 and 5, brightening and darkening, next to red, green and blue); the
+  camera eye undoes the gaze's own pan and zoom the same way. Setting
+  `motion_cells` (on by default) silences them, for controls. Stats:
+  share of sensors that are motion cells (Eyes page).
 - **Sensor sheets**: one gene for a whole row of sensor neurons on one
   colour channel, covering a stretch of the eye (placed in eye coordinates,
   0 = left edge, 1 = right edge), one neuron per column, each reading the

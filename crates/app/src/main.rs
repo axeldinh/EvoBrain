@@ -126,6 +126,8 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 
 /// Colours of the retina channels (neurons reading red, green, blue).
 const CH_COLOURS: [Color; 3] = [rgb(0xf87171), rgb(0x4ade80), rgb(0x60a5fa)];
+/// Motion cells: brightening, darkening.
+const MOTION_COLOURS: [Color; 2] = [rgb(0xfef08a), rgb(0x22d3ee)];
 const BG: Color = rgb(0x0b0e14);
 const PANEL: Color = rgb(0x121722);
 const CARD: Color = rgb(0x182030);
@@ -799,6 +801,12 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 "Share of sensor neurons that belong to a sheet",
                 Percent,
                 vec![s("in sheets", GREEN, |w| Some(w.sheet_sensor_share))],
+            ),
+            chart(
+                "Motion cells",
+                "Share of sensor neurons that fire on change (brightening or darkening), not light",
+                Percent,
+                vec![s("motion cells", MOTION_COLOURS[0], |w| Some(w.motion_sensor_share))],
             ),
             chart(
                 "Colours the eyes read",
@@ -2441,6 +2449,7 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
                 Some((_, c)) => CH_COLOURS[c],
                 None => VIOLET,
             },
+            Role::Sheet(c) if c >= 3 => MOTION_COLOURS[(c as usize - 3).min(1)],
             Role::Sheet(c) => CH_COLOURS[(c as usize).min(2)],
             Role::Motor(_) => AMBER,
             Role::Mouth => PINK,
@@ -2469,6 +2478,7 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
         (CH_COLOURS[0], "red", true),
         (CH_COLOURS[1], "green", true),
         (CH_COLOURS[2], "blue pixel", true),
+        (MOTION_COLOURS[0], "motion", true),
         (VIOLET, "hunger/taste", true),
         (AMBER, "wheel", true),
         (PINK, "mouth", true),
