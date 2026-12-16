@@ -855,7 +855,6 @@ impl Config {
     }
 }
 
-
 /// The five dials. Each goes from 0 (easy) to 1 (the hardest version of
 /// that pressure); together they replace the numbered levels 7–44, which
 /// were the steps of these same ladders.
@@ -1060,13 +1059,27 @@ fn shape_anchors() -> &'static [ShapeAnchor] {
                 let a_rim = c.colour_a[0];
                 let a_spot = c.core_a.map(|x| x[0]).unwrap_or(a_rim);
                 let b_rim = c.colour_b[0];
-                let b_spot = if c.banded_b { b_rim * c.core_darkness } else { b_rim };
+                let b_spot = if c.banded_b {
+                    b_rim * c.core_darkness
+                } else {
+                    b_rim
+                };
                 ShapeAnchor {
-                    a: KindLook { rim: a_rim, spot: a_spot },
-                    b: KindLook { rim: b_rim, spot: b_spot },
+                    a: KindLook {
+                        rim: a_rim,
+                        spot: a_spot,
+                    },
+                    b: KindLook {
+                        rim: b_rim,
+                        spot: b_spot,
+                    },
                     // Without spots the width does not show: use the first
                     // spotted level's, so it does not jump.
-                    width: if c.banded_b || c.core_a.is_some() { c.core_width } else { 0.5 },
+                    width: if c.banded_b || c.core_a.is_some() {
+                        c.core_width
+                    } else {
+                        0.5
+                    },
                     radius: c.item_radius,
                     jitter: c.colour_jitter,
                     poison: c.poison_energy,
@@ -1128,7 +1141,11 @@ impl ItemLook {
             photo_mix: d.photo,
             camo: [(2.0 * d.camo).min(1.0), (2.0 * d.camo - 1.0).max(0.0)],
             wobble_b: 2.5 * (2.0 * d.motion - 1.0).max(0.0),
-            moving_share: if d.motion > 0.0 { (2.0 * d.motion).min(1.0) } else { 1.0 },
+            moving_share: if d.motion > 0.0 {
+                (2.0 * d.motion).min(1.0)
+            } else {
+                1.0
+            },
             alike: d.alike,
         }
     }
@@ -1168,10 +1185,17 @@ impl Config {
         let look = ItemLook::at(&d);
         self.level = d.position();
         self.colour_a = [sh.a.rim; 3];
-        self.core_a = (sh.a.spot - sh.a.rim).abs().gt(&1e-4).then_some([sh.a.spot; 3]);
+        self.core_a = (sh.a.spot - sh.a.rim)
+            .abs()
+            .gt(&1e-4)
+            .then_some([sh.a.spot; 3]);
         self.colour_b = [sh.b.rim; 3];
         self.banded_b = (sh.b.spot - sh.b.rim).abs() > 1e-4;
-        self.core_darkness = if sh.b.rim > 0.0 { sh.b.spot / sh.b.rim } else { 1.0 };
+        self.core_darkness = if sh.b.rim > 0.0 {
+            sh.b.spot / sh.b.rim
+        } else {
+            1.0
+        };
         self.core_width = sh.width;
         self.item_radius = sh.radius;
         self.colour_jitter = sh.jitter;
@@ -1282,25 +1306,46 @@ mod dial_tests {
     fn dials_follow_the_old_shape_ladder() {
         // All at 0 = old level 7; shape at k/13 = old level 7 + k.
         for k in 0..=13u8 {
-            let d = Dials { shape: k as f32 / 13.0, ..Dials::default() };
+            let d = Dials {
+                shape: k as f32 / 13.0,
+                ..Dials::default()
+            };
             let c = Config::with_dials(d);
             let old = Config::at_level(FIRST_GREY_LEVEL + k);
-            assert!((c.colour_a[0] - old.colour_a[0]).abs() < 1e-4, "level {}", 7 + k);
-            assert!((c.colour_b[0] - old.colour_b[0]).abs() < 1e-4, "level {}", 7 + k);
+            assert!(
+                (c.colour_a[0] - old.colour_a[0]).abs() < 1e-4,
+                "level {}",
+                7 + k
+            );
+            assert!(
+                (c.colour_b[0] - old.colour_b[0]).abs() < 1e-4,
+                "level {}",
+                7 + k
+            );
             assert!((c.poison_energy - old.poison_energy).abs() < 1e-3);
             assert!((c.item_radius - old.item_radius).abs() < 1e-4);
             assert_eq!(c.core_a.is_some(), old.core_a.is_some(), "level {}", 7 + k);
             assert!(c.greyscale);
         }
         // Halfway between two rungs: halfway between their greys.
-        let mid = Config::with_dials(Dials { shape: 12.5 / 13.0, ..Dials::default() });
+        let mid = Config::with_dials(Dials {
+            shape: 12.5 / 13.0,
+            ..Dials::default()
+        });
         let (a, b) = (Config::at_level(19), Config::at_level(20));
         assert!((mid.colour_a[0] - (a.colour_a[0] + b.colour_a[0]) / 2.0).abs() < 1e-4);
     }
 
     #[test]
     fn other_dials_and_position() {
-        let c = Config::with_dials(Dials { motion: 0.75, camo: 0.25, bites: 1.0, photo: 0.5, shape: 1.0, alike: 0.0 });
+        let c = Config::with_dials(Dials {
+            motion: 0.75,
+            camo: 0.25,
+            bites: 1.0,
+            photo: 0.5,
+            shape: 1.0,
+            alike: 0.0,
+        });
         assert!(c.food_speed >= 0.3 && c.moving_share == 1.0 && c.wobble_b > 0.0);
         assert_eq!(c.camo, [true, false]);
         assert!(c.panorama.is_some() && c.panorama_mix == 1.0);
@@ -1318,31 +1363,63 @@ mod dial_tests {
 
     #[test]
     fn lean_moves_only_dials_in_play() {
-        let d = Dials { shape: 0.5, motion: 0.0, ..Dials::default() };
+        let d = Dials {
+            shape: 0.5,
+            motion: 0.0,
+            ..Dials::default()
+        };
         let hard = d.leaned(0.2);
         assert!((hard.shape - 0.7).abs() < 1e-6);
-        assert_eq!(hard.motion, 0.0, "motion is not in play (shape is the frontier)");
-        let d = Dials { shape: 1.0, ..Dials::default() };
-        assert!((d.leaned(0.1).photo - 0.1).abs() < 1e-6, "the frontier is in play");
+        assert_eq!(
+            hard.motion, 0.0,
+            "motion is not in play (shape is the frontier)"
+        );
+        let d = Dials {
+            shape: 1.0,
+            ..Dials::default()
+        };
+        assert!(
+            (d.leaned(0.1).photo - 0.1).abs() < 1e-6,
+            "the frontier is in play"
+        );
         assert_eq!(d.leaned(-0.1).photo, 0.0);
     }
 
     #[test]
     fn auto_carries_on_the_dials_in_play() {
         // The photo path: shape 1, photo 1 → likeness next, not motion.
-        let d = Dials { shape: 1.0, photo: 1.0, ..Dials::default() };
+        let d = Dials {
+            shape: 1.0,
+            photo: 1.0,
+            ..Dials::default()
+        };
         assert_eq!(d.frontier(), Some(Dial::Alike));
         // A dial half way is finished before a new one starts.
-        let d = Dials { shape: 1.0, camo: 0.3, ..Dials::default() };
+        let d = Dials {
+            shape: 1.0,
+            camo: 0.3,
+            ..Dials::default()
+        };
         assert_eq!(d.frontier(), Some(Dial::Camo));
         // Nothing in play: the usual order.
-        assert_eq!(Dials { shape: 1.0, ..Dials::default() }.frontier(), Some(Dial::Photo));
-        let all_photo = Dials { shape: 1.0, photo: 1.0, alike: 1.0, ..Dials::default() };
+        assert_eq!(
+            Dials {
+                shape: 1.0,
+                ..Dials::default()
+            }
+            .frontier(),
+            Some(Dial::Photo)
+        );
+        let all_photo = Dials {
+            shape: 1.0,
+            photo: 1.0,
+            alike: 1.0,
+            ..Dials::default()
+        };
         assert_eq!(all_photo.frontier(), Some(Dial::Motion));
         assert_eq!(Dials::default().frontier(), Some(Dial::Shape));
     }
 }
-
 
 fn fmt_num(v: f32) -> String {
     if v.abs() >= 10.0 || v.fract() == 0.0 {
@@ -1358,11 +1435,23 @@ fn fmt_num(v: f32) -> String {
 /// name, get, set.
 #[allow(clippy::type_complexity)]
 pub const PINNABLE: [(&str, fn(&Config) -> f32, fn(&mut Config, f32)); 10] = [
-    ("poison_energy", |c| c.poison_energy, |c, v| c.poison_energy = v),
-    ("food_regrowth", |c| c.food_regrowth, |c, v| c.food_regrowth = v),
+    (
+        "poison_energy",
+        |c| c.poison_energy,
+        |c, v| c.poison_energy = v,
+    ),
+    (
+        "food_regrowth",
+        |c| c.food_regrowth,
+        |c, v| c.food_regrowth = v,
+    ),
     ("food_energy", |c| c.food_energy, |c, v| c.food_energy = v),
     ("neuron_cost", |c| c.neuron_cost, |c, v| c.neuron_cost = v),
-    ("synapse_cost", |c| c.synapse_cost, |c, v| c.synapse_cost = v),
+    (
+        "synapse_cost",
+        |c| c.synapse_cost,
+        |c, v| c.synapse_cost = v,
+    ),
     ("spike_cost", |c| c.spike_cost, |c, v| c.spike_cost = v),
     ("move_cost", |c| c.move_cost, |c, v| c.move_cost = v),
     ("food_speed", |c| c.food_speed, |c, v| c.food_speed = v),

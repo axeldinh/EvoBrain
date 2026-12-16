@@ -957,7 +957,10 @@ mod tests {
             (after - before, b.abcd_drive)
         };
         let (hebb, drive) = run([1.0, 0.0, 0.0, 0.0]);
-        assert!(hebb > 0.0 && drive > 0.0, "Hebbian A should strengthen: {hebb}");
+        assert!(
+            hebb > 0.0 && drive > 0.0,
+            "Hebbian A should strengthen: {hebb}"
+        );
         let (decay, _) = run([0.0, 0.0, 0.0, -0.5]);
         assert!(decay < 0.0, "negative D should weaken: {decay}");
         let (off, drive_off) = run([0.0; 4]);

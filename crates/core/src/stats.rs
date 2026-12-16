@@ -1042,7 +1042,8 @@ impl Stats {
                 };
                 agents.iter().filter(|a| a.founder > last).count() as f32 / n
             },
-            off_middle_share: share(off_middle as u64, (sensors - body - motion_n) as u64).unwrap_or(0.0),
+            off_middle_share: share(off_middle as u64, (sensors - body - motion_n) as u64)
+                .unwrap_or(0.0),
             mean_sheet_rows: if sheets > 0 {
                 sheet_rows as f32 / sheets as f32
             } else {
@@ -1088,7 +1089,8 @@ impl Stats {
                 let m = on.len().max(1) as f32;
                 on.iter()
                     .map(|a| {
-                        a.brain.abcd_drive / a.brain.synapse_count().max(1) as f32
+                        a.brain.abcd_drive
+                            / a.brain.synapse_count().max(1) as f32
                             / a.brain.ticks as f32
                             * 1000.0
                     })
@@ -1100,7 +1102,11 @@ impl Stats {
             mean_motion_cells: motion_n as f32 / n,
             dials_on: cfg.dials.is_some(),
             dials: cfg.dials.unwrap_or_default(),
-            dial_spread: if cfg.dials.is_some() { cfg.dial_spread } else { 0.0 },
+            dial_spread: if cfg.dials.is_some() {
+                cfg.dial_spread
+            } else {
+                0.0
+            },
             photo_views: cfg.photo_views,
             auto_step: 0.0,
             boosts_kept: 0,

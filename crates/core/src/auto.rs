@@ -413,7 +413,9 @@ impl AutoLevel {
 
     /// " · next: likeness +0.10" with dials, else "".
     fn next_step(&self, cfg: &Config) -> String {
-        let Some(d) = cfg.dials else { return String::new() };
+        let Some(d) = cfg.dials else {
+            return String::new();
+        };
         match d.frontier() {
             Some(crate::config::Dial::Photo) if d.photo <= 0.0 => " · next: photo to 1".into(),
             Some(f) => format!(" · next: {} +{:.3}", f.name(), self.dial_step()),
@@ -425,6 +427,7 @@ impl AutoLevel {
     pub fn describe(&self, cfg: &Config) -> String {
         let sel = |s: Option<f32>| s.map(|x| format!("×{x:.1}")).unwrap_or("–".into());
         match self.status {
+            Status::Off if cfg.auto_level || cfg.auto_boost => "Starting: first sample soon".into(),
             Status::Off => "Off: the level only changes by hand".into(),
             Status::Settled => format!("Settled at {}", sel(self.selectivity)),
             Status::NoBoostLeft => format!(
@@ -570,7 +573,10 @@ mod tests {
     fn dial_steps_halve_on_collapse_and_grow_when_they_hold() {
         use crate::config::Dials;
         let mut a = AutoLevel::default();
-        let mut c = Config::with_dials(Dials { shape: 0.5, ..Dials::default() });
+        let mut c = Config::with_dials(Dials {
+            shape: 0.5,
+            ..Dials::default()
+        });
         c.auto_level = true;
         c.auto_min_ticks = 50_000;
         let (mut t, mut r) = (0, 0);
@@ -585,7 +591,10 @@ mod tests {
         assert_eq!(feed(&mut a, &c, &mut t, 1, 40, 1, &mut r).len(), 1);
         assert!((a.dial_step() - 0.05).abs() < 1e-6);
         // Two steps that hold: ×1.5.
-        c.set_dials(Dials { shape: 0.5, ..Dials::default() });
+        c.set_dials(Dials {
+            shape: 0.5,
+            ..Dials::default()
+        });
         a.changed_to(c.level, t);
         for _ in 0..2 {
             let mut n = Vec::new();
@@ -598,11 +607,23 @@ mod tests {
             assert_eq!(n.len(), 1, "{:?}", a.status);
             c.set_dials(c.dials.unwrap().step_up(a.dial_step()));
             a.changed_to(c.level, t);
-            feed(&mut a, &c, &mut t, (TRIAL_TICKS / PERIOD) as usize + 1, 150, 4, &mut r);
+            feed(
+                &mut a,
+                &c,
+                &mut t,
+                (TRIAL_TICKS / PERIOD) as usize + 1,
+                150,
+                4,
+                &mut r,
+            );
         }
         assert!((a.dial_step() - 0.075).abs() < 1e-6, "{}", a.dial_step());
         // Photo jumps straight to 1.
-        let d = Dials { shape: 1.0, ..Dials::default() }.step_up(0.1);
+        let d = Dials {
+            shape: 1.0,
+            ..Dials::default()
+        }
+        .step_up(0.1);
         assert_eq!((d.photo, d.alike), (1.0, 0.0));
         assert_eq!(d.frontier(), Some(crate::config::Dial::Alike));
     }
@@ -610,13 +631,22 @@ mod tests {
     #[test]
     fn boosts_and_hand_set_values_survive_dial_steps() {
         use crate::config::Dials;
-        let mut c = Config::with_dials(Dials { shape: 0.5, ..Dials::default() });
+        let mut c = Config::with_dials(Dials {
+            shape: 0.5,
+            ..Dials::default()
+        });
         let before = c.clone();
         c.poison_energy = -90.0;
         c.record_pins(&before);
         c.boosts = 2;
-        let plain = Config::with_dials(Dials { shape: 0.6, ..Dials::default() });
-        c.set_dials(Dials { shape: 0.6, ..Dials::default() });
+        let plain = Config::with_dials(Dials {
+            shape: 0.6,
+            ..Dials::default()
+        });
+        c.set_dials(Dials {
+            shape: 0.6,
+            ..Dials::default()
+        });
         assert_eq!(c.poison_energy, -90.0);
         assert!((c.neuron_cost / plain.neuron_cost - 0.5625).abs() < 1e-4);
         assert!(c.describe_pins().contains("poison energy -90"));

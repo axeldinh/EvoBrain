@@ -5,9 +5,9 @@
 
 use crate::brain::Brain;
 use crate::config::Config;
+use crate::config::ItemLook;
 use crate::genome::{Eye, Genome, N_BODY, N_SENSES};
 use crate::motion::MotionEye;
-use crate::config::ItemLook;
 use crate::photo::Photo;
 use crate::rng::Rng;
 use crate::stats::{Stats, Window};
@@ -79,7 +79,9 @@ pub const SAVE_VERSION: u32 = 2;
 /// wobbling kind-B item sways side to side across its course (see
 /// `Config::wobble_b`).
 pub fn seen_pos(cfg: &Config, f: &Food, tick: u64) -> (f32, f32) {
-    let wobble = item_look(cfg, f).map(|l| l.wobble_b).unwrap_or(cfg.wobble_b);
+    let wobble = item_look(cfg, f)
+        .map(|l| l.wobble_b)
+        .unwrap_or(cfg.wobble_b);
     if wobble <= 0.0 || f.kind != 1 {
         return (f.x, f.y);
     }
@@ -91,8 +93,8 @@ pub fn seen_pos(cfg: &Config, f: &Food, tick: u64) -> (f32, f32) {
         (1.0, 0.0)
     };
     let phase = std::f32::consts::PI * (f.shade[2] + 1.0);
-    let k = wobble
-        * (std::f32::consts::TAU * tick as f32 / crate::config::WOBBLE_PERIOD + phase).sin();
+    let k =
+        wobble * (std::f32::consts::TAU * tick as f32 / crate::config::WOBBLE_PERIOD + phase).sin();
     (
         (f.x + k * px).rem_euclid(cfg.width),
         (f.y + k * py).rem_euclid(cfg.height),
@@ -212,7 +214,11 @@ pub fn one_pixel_cue(cfg: &Config) -> f32 {
             let g = match crate::photo::builtin("cup_cat_greys").filter(|_| al > 0.0) {
                 Some(sg) => {
                     let h = sg.disc_greys();
-                    (g.0 + (h.0 - g.0) * al, g.1 + (h.1 - g.1) * al, g.2 + (h.2 - g.2) * al)
+                    (
+                        g.0 + (h.0 - g.0) * al,
+                        g.1 + (h.1 - g.1) * al,
+                        g.2 + (h.2 - g.2) * al,
+                    )
                 }
                 None => g,
             };
@@ -496,7 +502,9 @@ impl World {
     /// 0 or 1, so older levels replay as before).
     fn roll_traits(cfg: &Config, f: &mut Food, rng: &mut Rng) {
         f.decoy = cfg.pattern_swap > 0.0 && rng.chance(cfg.pattern_swap);
-        let moving = item_look(cfg, f).map(|l| l.moving_share).unwrap_or(cfg.moving_share);
+        let moving = item_look(cfg, f)
+            .map(|l| l.moving_share)
+            .unwrap_or(cfg.moving_share);
         f.still = moving < 1.0 && !rng.chance(moving);
         if f.still {
             f.vx = 0.0;
@@ -1055,7 +1063,11 @@ impl World {
         w.auto_progress = self.auto.progress;
         w.auto_boost = self.cfg.auto_boost;
         w.auto_boosts = self.auto.boosts;
-        w.auto_step = if self.cfg.dials.is_some() { self.auto.dial_step() } else { 0.0 };
+        w.auto_step = if self.cfg.dials.is_some() {
+            self.auto.dial_step()
+        } else {
+            0.0
+        };
         w.boosts_kept = self.cfg.boosts;
         w
     }
@@ -1144,7 +1156,13 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
     // looked before).
     let cols = eye.cols;
     let now: Vec<f32> = (0..cols)
-        .map(|p| luminance([s[N_BODY + p * 3], s[N_BODY + p * 3 + 1], s[N_BODY + p * 3 + 2]]))
+        .map(|p| {
+            luminance([
+                s[N_BODY + p * 3],
+                s[N_BODY + p * 3 + 1],
+                s[N_BODY + p * 3 + 2],
+            ])
+        })
         .collect();
     let pix = 2.0 * cfg.eye_half_fov / cols as f32;
     let slide = angle_diff(a.heading - a.last_heading) / pix;
@@ -1387,60 +1405,64 @@ fn render_retina_scan(
 
     // Ray k looks at angle half - (k + 0.5) * step: k = 0 is the far left.
     // `look` gives the item's colours; it is called only for items in view.
-    let mut draw =
-        |ox: f32,
-         oy: f32,
-         r: f32,
-         id: u32,
-         look: &dyn Fn() -> ([f32; 3], Option<[f32; 3]>, Option<u8>, (f32, f32, f32, f32, f32))| {
-            checked += 1;
-            let dx = wrap_delta(ox - x, cfg.width);
-            let dy = wrap_delta(oy - y, cfg.height);
-            let d = (dx * dx + dy * dy).sqrt();
-            if d > range || d < 1e-3 {
-                return;
-            }
-            // Cheap cull before atan2/asin: clearly outside the field of view
-            // (conservative: an item it keeps can still fail the exact test).
-            if !scan_all && dx * ch + dy * sh < d * cos_half - 1.6 * r {
-                return;
-            }
-            let w = if r >= d { PI / 2.0 } else { (r / d).asin() };
-            let rel = angle_diff(dy.atan2(dx) - heading);
-            if rel - w > half || rel + w < -half {
-                return;
-            }
-            let k1f = (half - (rel - w)) / step - 0.5;
-            if k1f < 0.0 {
-                return;
-            }
-            let k0 = ((half - (rel + w)) / step - 0.5).ceil().max(0.0) as usize;
-            let k1 = (k1f.floor() as usize).min(n - 1);
-            if k0 > k1 || (k0..=k1).all(|k| d >= depth[k]) {
-                return;
-            }
-            drawn += 1;
-            let (colour, core, photo, off) = look();
-            let bright = 1.0 - 0.6 * d / range;
-            let fade = |c: [f32; 3]| -> [f32; 3] {
-                if cfg.fade_to_background {
-                    std::array::from_fn(|i| bg[i] + (c[i] - bg[i]) * bright)
-                } else {
-                    c.map(|x| x * bright)
-                }
-            };
-            let (rim, spot) = (fade(colour), core.map(fade));
-            for k in k0..=k1 {
-                if d >= depth[k] {
-                    continue;
-                }
-                depth[k] = d;
-                hit_id[k] = id;
-                camo_off[k] = off;
-                let theta = half - (k as f32 + 0.5) * step;
-                hit[k] = Some(((theta - rel) / w, w, rim, spot, photo, bright));
+    let mut draw = |ox: f32,
+                    oy: f32,
+                    r: f32,
+                    id: u32,
+                    look: &dyn Fn() -> (
+        [f32; 3],
+        Option<[f32; 3]>,
+        Option<u8>,
+        (f32, f32, f32, f32, f32),
+    )| {
+        checked += 1;
+        let dx = wrap_delta(ox - x, cfg.width);
+        let dy = wrap_delta(oy - y, cfg.height);
+        let d = (dx * dx + dy * dy).sqrt();
+        if d > range || d < 1e-3 {
+            return;
+        }
+        // Cheap cull before atan2/asin: clearly outside the field of view
+        // (conservative: an item it keeps can still fail the exact test).
+        if !scan_all && dx * ch + dy * sh < d * cos_half - 1.6 * r {
+            return;
+        }
+        let w = if r >= d { PI / 2.0 } else { (r / d).asin() };
+        let rel = angle_diff(dy.atan2(dx) - heading);
+        if rel - w > half || rel + w < -half {
+            return;
+        }
+        let k1f = (half - (rel - w)) / step - 0.5;
+        if k1f < 0.0 {
+            return;
+        }
+        let k0 = ((half - (rel + w)) / step - 0.5).ceil().max(0.0) as usize;
+        let k1 = (k1f.floor() as usize).min(n - 1);
+        if k0 > k1 || (k0..=k1).all(|k| d >= depth[k]) {
+            return;
+        }
+        drawn += 1;
+        let (colour, core, photo, off) = look();
+        let bright = 1.0 - 0.6 * d / range;
+        let fade = |c: [f32; 3]| -> [f32; 3] {
+            if cfg.fade_to_background {
+                std::array::from_fn(|i| bg[i] + (c[i] - bg[i]) * bright)
+            } else {
+                c.map(|x| x * bright)
             }
         };
+        let (rim, spot) = (fade(colour), core.map(fade));
+        for k in k0..=k1 {
+            if d >= depth[k] {
+                continue;
+            }
+            depth[k] = d;
+            hit_id[k] = id;
+            camo_off[k] = off;
+            let theta = half - (k as f32 + 0.5) * step;
+            hit[k] = Some(((theta - rel) / w, w, rim, spot, photo, bright));
+        }
+    };
     // Only cells near the field of view: the box around the view's wedge,
     // grown by the biggest radius.
     let grow = cfg.rock_radius.max(cfg.item_radius);
@@ -1458,10 +1480,20 @@ fn render_retina_scan(
             let (pm, cm, al) = match item_look(cfg, f) {
                 Some(l) => (l.photo_mix, l.camo[k as usize], l.alike),
                 // No dials: no likeness (al < 0 means none).
-                None => (cfg.photo_mix, if cfg.camo[k as usize] { 1.0 } else { 0.0 }, -1.0),
+                None => (
+                    cfg.photo_mix,
+                    if cfg.camo[k as usize] { 1.0 } else { 0.0 },
+                    -1.0,
+                ),
             };
             // Its own patch of the panorama, from its own shade.
-            let off = ((f.shade[0] + 1.0) * 0.5, (f.shade[1] + 1.0) * 0.5, pm, cm, al);
+            let off = (
+                (f.shade[0] + 1.0) * 0.5,
+                (f.shade[1] + 1.0) * 0.5,
+                pm,
+                cm,
+                al,
+            );
             (
                 food_colour(cfg, f),
                 core_colour(cfg, f),
@@ -1570,7 +1602,8 @@ fn render_retina_scan(
                                         }
                                     }
                                     let shift = 0.25 * (1.0 - al);
-                                    g = (g + if kind == 0 { shift } else { -shift }).clamp(0.0, 1.0);
+                                    g = (g + if kind == 0 { shift } else { -shift })
+                                        .clamp(0.0, 1.0);
                                 }
                                 let ph = fade(g, bright);
                                 let m = pm.clamp(0.0, 1.0);
@@ -1586,7 +1619,8 @@ fn render_retina_scan(
                                     let phh = (32.0 / pano.height as f32).min(1.0);
                                     let sx = (ox + (1.0 - u.clamp(-1.0, 1.0)) * 0.5 * pw)
                                         .rem_euclid(1.0);
-                                    let sy = oy * (1.0 - phh) + (1.0 - v.clamp(-1.0, 1.0)) * 0.5 * phh;
+                                    let sy =
+                                        oy * (1.0 - phh) + (1.0 - v.clamp(-1.0, 1.0)) * 0.5 * phh;
                                     let g = pano.sample(sx, sy);
                                     let m = cm.min(1.0);
                                     col = std::array::from_fn(|i| col[i] * (1.0 - m) + g * m);
@@ -2194,7 +2228,10 @@ mod tests {
     #[test]
     fn dials_vary_across_the_map_and_auto_moves_them() {
         use crate::config::{Dial, Dials};
-        let mut cfg = Config::with_dials(Dials { shape: 0.5, ..Dials::default() });
+        let mut cfg = Config::with_dials(Dials {
+            shape: 0.5,
+            ..Dials::default()
+        });
         cfg.dial_spread = 0.6;
         cfg.initial_population = 10;
         let w = World::new(cfg, 3);
@@ -2234,13 +2271,21 @@ mod tests {
     fn photo_likeness_moves_the_cue_into_the_picture() {
         use crate::config::Dials;
         let at = |alike: f32| {
-            let mut c = Config::with_dials(Dials { shape: 1.0, photo: 1.0, alike, ..Dials::default() });
+            let mut c = Config::with_dials(Dials {
+                shape: 1.0,
+                photo: 1.0,
+                alike,
+                ..Dials::default()
+            });
             c.retina_noise = 0.0;
             c
         };
         // The one-pixel cue shrinks as the photos grow alike, to the old
         // level 25's (the cup with the cat's exact greys: none).
-        let cues: Vec<f32> = [0.0, 0.5, 1.0].iter().map(|&a| one_pixel_cue(&at(a))).collect();
+        let cues: Vec<f32> = [0.0, 0.5, 1.0]
+            .iter()
+            .map(|&a| one_pixel_cue(&at(a)))
+            .collect();
         assert!(cues[0] > cues[1] && cues[1] > cues[2], "{cues:?}");
         assert!(cues[2] < 1e-6 && cues[0] > 0.2, "{cues:?}");
         // On the eye: the cat looks brighter than the cup at 0.
@@ -2266,15 +2311,34 @@ mod tests {
     #[ignore]
     fn photo_separability_probe() {
         use crate::config::Dials;
-        for (px, rows) in [(12usize, 1usize), (12, 5), (12, 9), (24, 1), (48, 1), (24, 5), (48, 9)] {
+        for (px, rows) in [
+            (12usize, 1usize),
+            (12, 5),
+            (12, 9),
+            (24, 1),
+            (48, 1),
+            (24, 5),
+            (48, 9),
+        ] {
             for d in [8.0f32, 15.0, 25.0, 40.0] {
-                let mut c = Config::with_dials(Dials { shape: 1.0, photo: 1.0, alike: 1.0, ..Dials::default() });
+                let mut c = Config::with_dials(Dials {
+                    shape: 1.0,
+                    photo: 1.0,
+                    alike: 1.0,
+                    ..Dials::default()
+                });
                 c.retina_noise = 0.0;
                 c.retina_pixels = px;
                 c.retina_rows = rows;
                 let cat = look(&c, vec![item(100.0 + d, 100.0, 0)], vec![]);
                 let cup = look(&c, vec![item(100.0 + d, 100.0, 1)], vec![]);
-                let diff: Vec<f32> = cat.iter().zip(&cup).skip(N_BODY).step_by(3).map(|(a, b)| (a - b).abs()).collect();
+                let diff: Vec<f32> = cat
+                    .iter()
+                    .zip(&cup)
+                    .skip(N_BODY)
+                    .step_by(3)
+                    .map(|(a, b)| (a - b).abs())
+                    .collect();
                 let max = diff.iter().cloned().fold(0.0f32, f32::max);
                 let big = diff.iter().filter(|&&x| x > 0.06).count();
                 eprintln!("eye {px}x{rows} dist {d}: max pixel diff {max:.3}, pixels differing by >2 noise sd: {big}");

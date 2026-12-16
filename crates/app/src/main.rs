@@ -1209,8 +1209,12 @@ struct App {
     /// A level row being pressed: (level, where the press started). It is
     /// picked on release, unless the finger moved (then it was a scroll).
     level_press: Option<(u8, Vec2)>,
-    /// The old numbered levels are listed (else folded away).
-    show_levels: bool,
+    /// A section title being pressed (title, where the press started).
+    header_press: Option<(&'static str, Vec2)>,
+    /// Settings sections folded away (by title).
+    folded: Vec<&'static str>,
+    /// "New world" was tapped once: a second tap before this time starts it.
+    confirm_new: f64,
     style: Style,
     show: ShowState,
     /// Settings for the next "New world" (live settings are also applied
@@ -1315,8 +1319,50 @@ fn save_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/share/evobrain"))
 }
 
-fn new_world(level: u8) -> World {
-    new_world_with(Config::at_level(level))
+/// The recipe that reached same-grey cat vs cup (run notes, Dec 2026): eye
+/// 24×5, shape 1, photo 1, likeness 0, auto level and auto boost on.
+fn camera_path(c: &mut Config) {
+    use evobrain_core::config::Dials;
+    c.retina_pixels = 24;
+    c.retina_rows = 5;
+    c.pins.clear();
+    c.boosts = 0;
+    c.dial_spread = 0.0;
+    c.photo_views = 0.0;
+    c.set_dials(Dials {
+        shape: 1.0,
+        photo: 1.0,
+        ..Dials::default()
+    });
+    c.auto_level = true;
+    c.auto_boost = true;
+}
+
+/// The dials in a few words for the top bar: the dial being worked on
+/// (the frontier) and its value, e.g. "Likeness 0.20".
+fn short_dials(d: &evobrain_core::config::Dials) -> String {
+    use evobrain_core::config::Dial;
+    match d.frontier() {
+        None => "All dials at 1".into(),
+        Some(f) => {
+            let name = match f {
+                Dial::Shape => "Shape",
+                Dial::Photo => "Photo",
+                Dial::Alike => "Likeness",
+                Dial::Motion => "Motion",
+                Dial::Bites => "Bites",
+                Dial::Camo => "Camouflage",
+            };
+            format!("{name} {:.2}", d.get(f))
+        }
+    }
+}
+
+/// A fresh install's first world: the camera path.
+fn first_world() -> World {
+    let mut c = Config::default();
+    camera_path(&mut c);
+    new_world_with(c)
 }
 
 fn new_world_with(cfg: Config) -> World {
@@ -1345,20 +1391,20 @@ impl App {
                     "Resumed your saved world".to_owned(),
                 ),
                 Ok(_) => (
-                    new_world(1),
+                    first_world(),
                     Vec::new(),
                     "New eyes (a retina): started a new world".to_owned(),
                 ),
                 Err(_) => (
-                    new_world(1),
+                    first_world(),
                     Vec::new(),
                     "Saved world unreadable, started a new one".to_owned(),
                 ),
             },
             None => (
-                new_world(1),
+                first_world(),
                 Vec::new(),
-                "New world: tap an agent to see its brain".to_owned(),
+                "New world on the camera path: Settings shows what it does".to_owned(),
             ),
         };
         // Settings for the next new world: saved ones, else the current world's.
@@ -1366,7 +1412,15 @@ impl App {
             .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| Config::from_json(&s).ok())
             .unwrap_or_else(|| world.cfg.clone());
-        next.apply_level(world.cfg.level);
+        // The next world follows the running one's dials (or old level).
+        match world.cfg.dials {
+            Some(d) => {
+                next.pins = world.cfg.pins.clone();
+                next.boosts = world.cfg.boosts;
+                next.set_dials(d);
+            }
+            None => next.apply_level(world.cfg.level),
+        }
         // EVOBRAIN_TAB / EVOBRAIN_WORLD=off: start on a given page (handy for previews).
         let tab = std::env::var("EVOBRAIN_TAB")
             .ok()
@@ -1401,7 +1455,15 @@ impl App {
             scroll: 0.0,
             drag_y: None,
             level_press: None,
-            show_levels: false,
+            folded: vec![
+                "Food",
+                "Costs per tick",
+                "Population",
+                "Bodies",
+                "Old numbered levels",
+            ],
+            confirm_new: 0.0,
+            header_press: None,
             style: match style_path().and_then(|p| std::fs::read_to_string(p).ok()) {
                 Some(v) if v.trim() == "showcase" => Style::Showcase,
                 _ => Style::Simple,
@@ -2036,7 +2098,10 @@ fn draw_world(app: &mut App, r: Rect, u: f32) {
     let edible = kind_colour(&w.cfg, good);
     let edible_banded = kind_core(&w.cfg, good);
     let flips = w.cfg.flip_period > 0;
-    let lvl = format!("Level {} · {}", w.cfg.level, level_info(w.cfg.level).0);
+    let lvl = match w.cfg.dials {
+        Some(d) => short_dials(&d),
+        None => format!("Level {} · {}", w.cfg.level, level_info(w.cfg.level).0),
+    };
     let label = if flips {
         let left = w.cfg.flip_period - w.tick % w.cfg.flip_period;
         format!("Edible   ·   {lvl}   ·   flips in {left}")
@@ -2569,7 +2634,7 @@ fn draw_graphs(app: &mut App, r: Rect, u: f32) {
 
     // Scroll with the wheel or by dragging.
     if hovered(r) {
-        app.scroll -= mouse_wheel().1 * u * 0.5;
+        app.scroll -= mouse_wheel().1 * u * 2.0;
         if is_mouse_button_pressed(MouseButton::Left) {
             app.drag_y = Some(mouse_position().1);
         }
@@ -2625,6 +2690,7 @@ fn draw_graphs(app: &mut App, r: Rect, u: f32) {
 // ---------- settings ----------
 
 /// One number the player can change from the Settings tab.
+#[derive(Clone)]
 struct Field {
     name: &'static str,
     hint: &'static str,
@@ -2668,6 +2734,18 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
                     |c, v| c.set_dial(Dial::Shape, v),
                 ),
                 dial_field(
+                    "Photo",
+                    "The patterns blend into real photos (cat vs cup)",
+                    |c| dial(c, Dial::Photo),
+                    |c, v| c.set_dial(Dial::Photo, v),
+                ),
+                dial_field(
+                    "Photo likeness",
+                    "0: the cat brighter, the cup darker · 1: the cup has the cat's greys",
+                    |c| dial(c, Dial::Alike),
+                    |c, v| c.set_dial(Dial::Alike, v),
+                ),
+                dial_field(
                     "Motion",
                     "Items drift (to 0.5), then poison also sways (to 1)",
                     |c| dial(c, Dial::Motion),
@@ -2684,18 +2762,6 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
                     "Items wear the brick wall's texture: food first, then poison",
                     |c| dial(c, Dial::Camo),
                     |c, v| c.set_dial(Dial::Camo, v),
-                ),
-                dial_field(
-                    "Photo",
-                    "The patterns blend into real photos (cat vs cup)",
-                    |c| dial(c, Dial::Photo),
-                    |c, v| c.set_dial(Dial::Photo, v),
-                ),
-                dial_field(
-                    "Photo likeness",
-                    "0: the cat brighter, the cup darker · 1: the cup has the cat's greys",
-                    |c| dial(c, Dial::Alike),
-                    |c, v| c.set_dial(Dial::Alike, v),
                 ),
                 dial_field(
                     "Photo views",
@@ -2975,6 +3041,18 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
             "World",
             vec![
                 Field {
+                    name: "Eye columns",
+                    hint:
+                        "Pixels across the eye of a new world (24 reached cat vs cup; 12 did not)",
+                    step: 12.0,
+                    min: 12.0,
+                    max: 48.0,
+                    live: false,
+                    whole: true,
+                    get: |c| c.retina_pixels as f32,
+                    set: |c, v| c.retina_pixels = v as usize,
+                },
+                Field {
                     name: "World width",
                     hint: "Size of a new world (it wraps around)",
                     step: 100.0,
@@ -3002,6 +3080,9 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
 }
 
 fn fmt_field(f: &Field, v: f32) -> String {
+    if f.whole && v.abs() >= 100_000.0 {
+        return compact(v);
+    }
     if f.whole {
         format!("{v:.0}")
     } else if f.step < 0.001 {
@@ -3143,18 +3224,19 @@ fn level_row(r: Rect, n: u8, active: bool, u: f32) {
     );
 }
 
-/// A settings card with a name, a hint and an On / Off button. True when
-/// the button was pressed.
+/// A settings card with a name, a hint and an on/off switch. True when the
+/// switch was tapped.
 fn toggle_card(card: Rect, name: &str, hint: &str, on: bool, u: f32, taken: &mut bool) -> bool {
     let pad = u * 0.7;
     let (name_s, hint_s) = (u * 0.7, u * 0.55);
     rrect(card, u * 0.4, CARD);
-    let tw = u * 4.4;
+    let tw = u * 3.2;
+    let th = u * 1.7;
     let tog = Rect::new(
-        card.x + card.w - pad * 0.6 - tw,
-        card.y + (card.h - u * 2.1) / 2.0,
+        card.x + card.w - pad - tw,
+        card.y + (card.h - th) / 2.0,
         tw,
-        u * 2.1,
+        th,
     );
     let text_max = tog.x - card.x - pad * 1.5;
     txt_c(
@@ -3173,21 +3255,280 @@ fn toggle_card(card: Rect, name: &str, hint: &str, on: bool, u: f32, taken: &mut
         DIM,
         false,
     );
-    press_button(tog, if on { "On" } else { "Off" }, name_s, on, taken)
+    // A switch: green track with the knob right when on.
+    rrect(tog, th / 2.0, if on { GREEN } else { RAISED });
+    let k = th - u * 0.4;
+    let kx = if on {
+        tog.x + tog.w - k - u * 0.2
+    } else {
+        tog.x + u * 0.2
+    };
+    draw_circle(
+        kx + k / 2.0,
+        tog.y + th / 2.0,
+        k / 2.0,
+        if on { BG } else { DIM },
+    );
+    let hit = clicked_in(card);
+    if hit {
+        *taken = true;
+    }
+    hit
+}
+
+/// A settings card with a name, a hint and a button (an action, not an
+/// on/off). True when the button was pressed.
+fn action_card(card: Rect, name: &str, hint: &str, label: &str, u: f32, taken: &mut bool) -> bool {
+    let pad = u * 0.7;
+    let (name_s, hint_s) = (u * 0.7, u * 0.55);
+    rrect(card, u * 0.4, CARD);
+    let bw = text_w(label, name_s * 0.9, true) + u * 1.6;
+    let b = Rect::new(
+        card.x + card.w - pad * 0.6 - bw,
+        card.y + (card.h - u * 2.0) / 2.0,
+        bw,
+        u * 2.0,
+    );
+    let text_max = b.x - card.x - pad * 1.5;
+    txt_c(
+        &fit(name, name_s, true, text_max),
+        card.x + pad,
+        card.y + card.h * 0.36,
+        name_s,
+        TEXT,
+        true,
+    );
+    txt_c(
+        &fit(hint, hint_s, false, text_max),
+        card.x + pad,
+        card.y + card.h * 0.7,
+        hint_s,
+        DIM,
+        false,
+    );
+    press_button(b, label, name_s * 0.9, true, taken)
+}
+
+/// A foldable section title. Returns whether the section is open. It
+/// folds or opens on a tap (press and release without moving), so a
+/// scroll that starts on it does not.
+fn section(app: &mut App, title: &'static str, x0: f32, y: &mut f32, w: f32, u: f32) -> bool {
+    let head = u * 0.8;
+    let r = Rect::new(x0, *y, w, head * 1.9);
+    let open = !app.folded.contains(&title);
+    // Chevron: down when open, right when folded.
+    let (cx, cy, s) = (x0 + head * 0.45, *y + r.h / 2.0, head * 0.32);
+    if open {
+        draw_triangle(
+            vec2(cx - s, cy - s * 0.5),
+            vec2(cx + s, cy - s * 0.5),
+            vec2(cx, cy + s * 0.6),
+            DIM,
+        );
+    } else {
+        draw_triangle(
+            vec2(cx - s * 0.5, cy - s),
+            vec2(cx - s * 0.5, cy + s),
+            vec2(cx + s * 0.6, cy),
+            DIM,
+        );
+    }
+    txt_c(title, x0 + head * 1.3, cy, head, TEXT, true);
+    if clicked_in(r) {
+        app.header_press = Some((title, mouse_position().into()));
+    }
+    if let Some((t, p0)) = app.header_press {
+        if t == title && is_mouse_button_released(MouseButton::Left) {
+            app.header_press = None;
+            if hovered(r) && Vec2::from(mouse_position()).distance(p0) < u * 0.6 {
+                if open {
+                    app.folded.push(title);
+                } else {
+                    app.folded.retain(|x| *x != title);
+                }
+            }
+        }
+    }
+    *y += r.h + u * 0.2;
+    open
+}
+
+/// The dials as small bars (0 to 1), for the summary card.
+fn dial_bars(d: &evobrain_core::config::Dials, r: Rect, u: f32) {
+    use evobrain_core::config::Dial;
+    let order = [
+        (Dial::Shape, "shape"),
+        (Dial::Photo, "photo"),
+        (Dial::Alike, "likeness"),
+        (Dial::Motion, "motion"),
+        (Dial::Bites, "bites"),
+        (Dial::Camo, "camo"),
+    ];
+    let front = d.frontier();
+    let cw = r.w / order.len() as f32;
+    let ls = u * 0.5;
+    for (i, (dial, name)) in order.iter().enumerate() {
+        let x = r.x + i as f32 * cw;
+        let bw = cw - u * 0.5;
+        let v = d.get(*dial);
+        let col = if Some(*dial) == front { ACCENT } else { GREEN };
+        let track = Rect::new(x, r.y, bw, u * 0.45);
+        rrect(track, track.h / 2.0, RAISED);
+        if v > 0.0 {
+            rrect(
+                Rect::new(x, r.y, (bw * v).max(track.h), track.h),
+                track.h / 2.0,
+                col,
+            );
+        }
+        let label = format!("{name} {:.2}", v);
+        txt_c(
+            &fit(&label, ls, Some(*dial) == front, bw),
+            x,
+            r.y + u * 1.2,
+            ls,
+            if Some(*dial) == front { TEXT } else { DIM },
+            Some(*dial) == front,
+        );
+    }
+}
+
+/// Number rows (name, hint, − value +); fields from 0 to 1 also get a bar
+/// you can tap to set the value.
+#[allow(clippy::too_many_arguments)]
+fn field_rows(
+    app: &mut App,
+    r: Rect,
+    fields: &[Field],
+    x0: f32,
+    w: f32,
+    y: &mut f32,
+    idx: &mut usize,
+    taken: &mut bool,
+    u: f32,
+) {
+    let gap = u * 0.5;
+    let pad = u * 0.7;
+    let name_s = u * 0.7;
+    let hint_s = u * 0.55;
+    let row_h = u * 3.0;
+    let sb = u * 2.1;
+    let vw = u * 3.8;
+    let now = get_time();
+    for f in fields {
+        let unit = f.min == 0.0 && f.max == 1.0;
+        let h = if unit { row_h + u * 0.9 } else { row_h };
+        let card = Rect::new(x0, *y, w, h);
+        if card.y + card.h >= r.y && card.y <= r.y + r.h {
+            rrect(card, u * 0.4, CARD);
+            let v = (f.get)(&app.next);
+            let plus = Rect::new(
+                card.x + card.w - pad * 0.6 - sb,
+                card.y + (row_h - sb) / 2.0,
+                sb,
+                sb,
+            );
+            let val = Rect::new(plus.x - vw, card.y, vw, row_h);
+            let minus = Rect::new(val.x - sb, plus.y, sb, sb);
+            let text_w_max = minus.x - card.x - pad * 1.5;
+            txt_c(
+                &fit(f.name, name_s, true, text_w_max),
+                card.x + pad,
+                card.y + row_h * 0.36,
+                name_s,
+                TEXT,
+                true,
+            );
+            // New-world-only values that differ from the running world.
+            let pending = !f.live && (f.get)(&app.world.cfg) != v;
+            let hint = if pending {
+                "On the next new world"
+            } else {
+                f.hint
+            };
+            txt_c(
+                &fit(hint, hint_s, false, text_w_max),
+                card.x + pad,
+                card.y + row_h * 0.7,
+                hint_s,
+                if pending { AMBER } else { DIM },
+                false,
+            );
+            let vs = fmt_field(f, v);
+            let vt = text_w(&vs, name_s, true);
+            txt_c(
+                &vs,
+                val.x + (val.w - vt) / 2.0,
+                val.y + val.h / 2.0,
+                name_s,
+                if pending { AMBER } else { TEXT },
+                true,
+            );
+            for (b, dir, label) in [(minus, -1.0, "−"), (plus, 1.0, "+")] {
+                if press_button(b, label, name_s * 1.2, false, taken) {
+                    nudge(app, f, dir);
+                    app.hold = Some((*idx, dir, now + 0.45));
+                } else if let Some((hi, hd, t)) = app.hold {
+                    if hi == *idx && hd == dir && hovered(b) && now >= t {
+                        nudge(app, f, dir);
+                        app.hold = Some((*idx, dir, now + 0.07));
+                    }
+                }
+            }
+            if unit {
+                // The bar: tap anywhere on it to set the value.
+                let track = Rect::new(card.x + pad, card.y + row_h, card.w - pad * 2.0, u * 0.45);
+                rrect(track, track.h / 2.0, RAISED);
+                if v > 0.0 {
+                    rrect(
+                        Rect::new(track.x, track.y, (track.w * v).max(track.h), track.h),
+                        track.h / 2.0,
+                        ACCENT,
+                    );
+                }
+                let hit = Rect::new(track.x, track.y - u * 0.5, track.w, track.h + u * 1.0);
+                if clicked_in(hit) {
+                    *taken = true;
+                    let t = ((mouse_position().0 - track.x) / track.w).clamp(0.0, 1.0);
+                    let target = (t / f.step).round() * f.step;
+                    let cur = (f.get)(&app.next);
+                    // Reuse nudge (it snaps and applies live): set by steps.
+                    let steps = ((target - cur) / f.step).round() as i32;
+                    for _ in 0..steps.abs() {
+                        nudge(app, f, steps.signum() as f32);
+                    }
+                }
+            }
+        }
+        *y += h + gap * 0.6;
+        *idx += 1;
+    }
 }
 
 fn draw_settings(app: &mut App, r: Rect, u: f32) {
     let groups = settings_fields();
+    let group = |t: &str| -> Vec<Field> {
+        groups
+            .iter()
+            .find(|(n, _)| *n == t)
+            .map(|(_, f)| f.clone())
+            .unwrap_or_default()
+    };
     let gap = u * 0.5;
     let pad = u * 0.7;
     let x0 = r.x + gap;
     let w = r.w - gap * 2.0 - u * 0.4;
     let mut taken = false;
-    let now = get_time();
 
     // Hold +/- to repeat.
     if !is_mouse_button_down(MouseButton::Left) {
         app.hold = None;
+    }
+    if app.header_press.is_some()
+        && !is_mouse_button_down(MouseButton::Left)
+        && !is_mouse_button_released(MouseButton::Left)
+    {
+        app.header_press = None;
     }
 
     let dpi = screen_dpi_scale();
@@ -3200,325 +3541,316 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
     )));
 
     let mut y = r.y + gap - app.scroll;
-    let head = u * 0.8;
     let name_s = u * 0.7;
     let hint_s = u * 0.55;
+    let mut idx = 0usize;
 
-    // --- Share ---
-    txt_c("Share with Claude", x0, y + head * 0.6, head, TEXT, true);
-    y += head * 1.4;
-    txt_c(
-        &fit(SHARE_HINT, hint_s, false, w),
-        x0,
-        y + hint_s * 0.5,
-        hint_s,
-        DIM,
-        false,
-    );
-    y += hint_s * 1.4;
-    let sbh = u * 2.1;
-    if press_button(
-        Rect::new(x0, y, w, sbh),
-        "Share this experiment",
-        name_s * 0.9,
-        true,
-        &mut taken,
-    ) {
-        share_experiment(app);
-    }
-    y += sbh + gap * 2.0;
-
-    // --- Level ---
-    txt_c("World", x0, y + head * 0.6, head, TEXT, true);
-    y += head * 1.4;
-    let cur = app.world.cfg.level;
-    let (lname, ldesc) = level_info(cur);
-    let now_line = match app.world.cfg.dials {
-        Some(d) if app.world.cfg.dial_spread > 0.0 => format!(
-            "Dials: {} · ±{:.2} across the map (set them below)",
-            d.describe(),
-            app.world.cfg.dial_spread / 2.0
-        ),
-        Some(d) => format!("Dials: {} (set them below)", d.describe()),
-        None => format!("Old level {cur} · {lname}: {ldesc}"),
-    };
-    txt_c(
-        &fit(&now_line, hint_s, false, w),
-        x0,
-        y + hint_s * 0.5,
-        hint_s,
-        DIM,
-        false,
-    );
-    y += hint_s * 1.6;
-
-    // Auto level and auto boost: on / off, and what they are waiting for.
-    let status = app.world.auto.describe(&app.world.cfg);
-    let on = app.world.cfg.auto_level;
-    let off_hint = "Goes up once the population settles; back down if it collapses";
-    if toggle_card(
-        Rect::new(x0, y, w, u * 3.0),
-        "Auto level",
-        if on { &status } else { off_hint },
-        on,
-        u,
-        &mut taken,
-    ) {
-        app.world.cfg.auto_level = !on;
-        app.next.auto_level = !on;
-        app.save_settings();
-        app.toast(if on {
-            "Auto level off: the level changes only by hand"
+    // --- This world: what it is set to, and what auto is doing ---
+    {
+        let cfg = &app.world.cfg;
+        let card_h = if cfg.dials.is_some() {
+            u * 6.6
         } else {
-            "Auto level on: it raises the next dial once the population settles"
-        });
-    }
-    y += u * 3.0 + gap * 0.6;
-    let on = app.world.cfg.auto_boost;
-    let boost_hint = format!(
-        "Stuck below ×{:.1}: brains cheaper, more food · {} of {MAX_BOOSTS} here",
-        app.world.cfg.auto_min_selectivity, app.world.auto.boosts_here
-    );
-    if toggle_card(
-        Rect::new(x0, y, w, u * 3.0),
-        "Auto boost",
-        &boost_hint,
-        on,
-        u,
-        &mut taken,
-    ) {
-        app.world.cfg.auto_boost = !on;
-        app.next.auto_boost = !on;
-        app.save_settings();
-        app.toast(if on {
-            "Auto boost off"
-        } else {
-            "Auto boost on: helps brains when they are stuck"
-        });
-    }
-    y += u * 3.0 + gap * 0.6;
-    // Values set by hand that dial moves keep (tap to give them back to
-    // the dials).
-    if app.world.cfg.dials.is_some() && (!app.world.cfg.pins.is_empty() || app.world.cfg.boosts > 0) {
-        let mut line = app.world.cfg.describe_pins();
-        if app.world.cfg.boosts > 0 {
-            if !line.is_empty() {
-                line.push_str(" · ");
+            u * 3.6
+        };
+        let card = Rect::new(x0, y, w, card_h);
+        rrect(card, u * 0.4, CARD);
+        let title = match cfg.dials {
+            Some(d) => format!("This world · {}", d.describe()),
+            None => {
+                let (n, desc) = level_info(cfg.level);
+                format!("This world · old level {} · {n}: {desc}", cfg.level)
             }
-            line.push_str(&format!("{} boost(s)", app.world.cfg.boosts));
+        };
+        txt_c(
+            &fit(&title, name_s, true, w - pad * 2.0),
+            x0 + pad,
+            y + u * 1.0,
+            name_s,
+            TEXT,
+            true,
+        );
+        let mut ly = y + u * 2.1;
+        if let Some(d) = cfg.dials {
+            dial_bars(&d, Rect::new(x0 + pad, ly, w - pad * 2.0, u * 1.6), u);
+            ly += u * 2.3;
         }
+        let auto = if cfg.auto_level {
+            format!("Auto level: {}", app.world.auto.describe(cfg))
+        } else {
+            "Auto level off: dials change only by hand".into()
+        };
+        txt_c(
+            &fit(&auto, hint_s, false, w - pad * 2.0),
+            x0 + pad,
+            ly + u * 0.4,
+            hint_s,
+            DIM,
+            false,
+        );
+        y += card_h + gap * 1.4;
+    }
+
+    // --- Auto ---
+    if section(app, "Auto", x0, &mut y, w, u) {
+        let on = app.world.cfg.auto_level;
         if toggle_card(
             Rect::new(x0, y, w, u * 3.0),
-            "Kept across dial moves",
-            &format!("{line} · tap to hand them back to the dials"),
-            true,
+            "Auto level",
+            "Raises the next dial once the population settles; back if it collapses",
+            on,
             u,
             &mut taken,
         ) {
-            app.world.cfg.clear_pins();
-            app.next.pins.clear();
-            app.next.boosts = 0;
-            app.next.apply_dials();
-            app.world.dials_changed();
+            app.world.cfg.auto_level = !on;
+            app.next.auto_level = !on;
             app.save_settings();
-            app.toast("Hand-set values and boosts cleared: the dials decide again");
+            app.toast(if on {
+                "Auto level off: dials change only by hand"
+            } else {
+                "Auto level on: it raises the next dial once the population settles"
+            });
         }
         y += u * 3.0 + gap * 0.6;
-    }
-    // The recipe that has worked so far, in one tap (for the next world).
-    if toggle_card(
-        Rect::new(x0, y, w, u * 3.0),
-        "Camera path (for a new world)",
-        "Eye 24×5, shape 1, photos 1, likeness 0, auto level and boost on: then tap New world",
-        false,
-        u,
-        &mut taken,
-    ) {
-        use evobrain_core::config::Dials;
-        app.next.retina_pixels = 24;
-        app.next.retina_rows = 5;
-        app.next.pins.clear();
-        app.next.boosts = 0;
-        app.next.dial_spread = 0.0;
-        app.next.photo_views = 0.0;
-        app.next.set_dials(Dials { shape: 1.0, photo: 1.0, ..Dials::default() });
-        app.next.auto_level = true;
-        app.next.auto_boost = true;
-        app.save_settings();
-        app.toast("Camera path set for the next world: tap New world to start it");
-    }
-    y += u * 3.0 + gap * 1.2;
-
-    // One tappable row per level (number, name, description), grouped by
-    // path; two columns when the panel is wide.
-    if let Some((_, p0)) = app.level_press {
-        let moved = Vec2::from(mouse_position()).distance(p0) > u * 0.6;
-        if moved
-            || !(is_mouse_button_down(MouseButton::Left)
-                || is_mouse_button_released(MouseButton::Left))
-        {
-            app.level_press = None;
-        }
-    }
-    let cols = if w > u * 30.0 { 2 } else { 1 };
-    let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
-    let lh = u * 2.8;
-    if toggle_card(
-        Rect::new(x0, y, w, u * 3.0),
-        "Old numbered levels",
-        "The 44 presets the dials replace (still loadable; a level turns dials off)",
-        app.show_levels,
-        u,
-        &mut taken,
-    ) {
-        app.show_levels = !app.show_levels;
-    }
-    y += u * 3.0 + gap * 0.6;
-    let groups_shown: &[(&str, u8, u8)] = if app.show_levels { &LEVEL_GROUPS } else { &[] };
-    for &(title, from, to) in groups_shown {
-        txt_c(title, x0, y + name_s * 0.6, name_s, DIM, true);
-        y += name_s * 1.5;
-        let count = (to - from + 1) as usize;
-        for i in 0..count {
-            let n = from + i as u8;
-            let rows = count.div_ceil(cols);
-            // Column-major, so the levels read top to bottom.
-            let (cx, cy) = (i / rows, i % rows);
-            let br = Rect::new(
-                x0 + cx as f32 * (cw + gap),
-                y + cy as f32 * (lh + gap * 0.6),
-                cw,
-                lh,
-            );
-            level_row(br, n, n == cur, u);
-            // Tap = press and release on the same row without moving; the
-            // press does not stop a drag, so scrolling never picks a level.
-            if clicked_in(br) {
-                app.level_press = Some((n, mouse_position().into()));
+        let on = app.world.cfg.auto_boost;
+        let boost_hint = format!(
+            "Stuck below ×{:.1}: brains cheaper, more food · {} of {MAX_BOOSTS} used",
+            app.world.cfg.auto_min_selectivity,
+            if app.world.cfg.dials.is_some() {
+                app.world.cfg.boosts
+            } else {
+                app.world.auto.boosts_here
             }
-            if app.level_press.is_some_and(|(p, _)| p == n)
-                && is_mouse_button_released(MouseButton::Left)
-            {
-                app.level_press = None;
-                if hovered(br) && n != cur {
-                    set_level(app, n);
+        );
+        if toggle_card(
+            Rect::new(x0, y, w, u * 3.0),
+            "Auto boost",
+            &boost_hint,
+            on,
+            u,
+            &mut taken,
+        ) {
+            app.world.cfg.auto_boost = !on;
+            app.next.auto_boost = !on;
+            app.save_settings();
+            app.toast(if on {
+                "Auto boost off"
+            } else {
+                "Auto boost on: helps brains when they are stuck"
+            });
+        }
+        y += u * 3.0 + gap * 0.6;
+        // Values set by hand that dial moves keep.
+        if app.world.cfg.dials.is_some()
+            && (!app.world.cfg.pins.is_empty() || app.world.cfg.boosts > 0)
+        {
+            let mut line = app.world.cfg.describe_pins();
+            if app.world.cfg.boosts > 0 {
+                if !line.is_empty() {
+                    line.push_str(" · ");
+                }
+                line.push_str(&format!("{} boost(s)", app.world.cfg.boosts));
+            }
+            if action_card(
+                Rect::new(x0, y, w, u * 3.0),
+                "Kept across dial moves",
+                &line,
+                "Clear",
+                u,
+                &mut taken,
+            ) {
+                app.world.cfg.clear_pins();
+                app.next.pins.clear();
+                app.next.boosts = 0;
+                app.next.apply_dials();
+                app.world.dials_changed();
+                app.save_settings();
+                app.toast("Hand-set values and boosts cleared: the dials decide again");
+            }
+            y += u * 3.0 + gap * 0.6;
+        }
+        let f = group("Auto level and boost");
+        field_rows(app, r, &f, x0, w, &mut y, &mut idx, &mut taken, u);
+        y += gap;
+    } else {
+        idx += group("Auto level and boost").len();
+    }
+
+    // --- Dials (live: the agents stay) ---
+    if section(app, "Dials", x0, &mut y, w, u) {
+        txt_c(
+            &fit(
+                "Applied live: the agents stay and have to cope",
+                hint_s,
+                false,
+                w,
+            ),
+            x0,
+            y + hint_s * 0.4,
+            hint_s,
+            FAINT,
+            false,
+        );
+        y += hint_s * 1.4;
+        let f = group("Dials");
+        field_rows(app, r, &f, x0, w, &mut y, &mut idx, &mut taken, u);
+        y += gap;
+    } else {
+        idx += group("Dials").len();
+    }
+
+    // --- New world ---
+    if section(app, "New world", x0, &mut y, w, u) {
+        if action_card(
+            Rect::new(x0, y, w, u * 3.0),
+            "Camera path",
+            "Eye 24×5, shape 1, photo 1, likeness 0, auto on: the recipe that reached cat vs cup",
+            "Use",
+            u,
+            &mut taken,
+        ) {
+            camera_path(&mut app.next);
+            app.save_settings();
+            app.toast("Camera path set for the next world: tap Start a new world");
+        }
+        y += u * 3.0 + gap * 0.6;
+        let f = group("World");
+        field_rows(app, r, &f, x0, w, &mut y, &mut idx, &mut taken, u);
+        let bh = u * 2.1;
+        let half = (w - gap) / 2.0;
+        let b1 = Rect::new(x0, y, half, bh);
+        let b2 = Rect::new(x0 + half + gap, y, half, bh);
+        if press_button(b1, "Start a new world", name_s * 0.9, true, &mut taken) {
+            start_new_world(app);
+        }
+        if press_button(b2, "Reset to defaults", name_s * 0.9, false, &mut taken) {
+            // Defaults of the same dials (or old level), keeping the eye.
+            let (px, rows) = (app.next.retina_pixels, app.next.retina_rows);
+            app.next = match app.world.cfg.dials {
+                Some(d) => Config::with_dials(d),
+                None => Config::at_level(app.world.cfg.level),
+            };
+            app.next.retina_pixels = px;
+            app.next.retina_rows = rows;
+            for (_, fields) in &groups {
+                for f in fields.iter().filter(|f| f.live) {
+                    (f.set)(&mut app.world.cfg, (f.get)(&app.next));
                 }
             }
+            app.world.cfg.pins.clear();
+            app.world.cfg.boosts = 0;
+            app.world.cfg.max_population = app.next.max_population;
+            app.world.cfg.min_population = app.next.min_population;
+            app.world.cfg.auto_level = app.next.auto_level;
+            app.world.cfg.auto_boost = app.next.auto_boost;
+            app.world.dials_changed();
+            app.save_settings();
+            app.toast("Settings back to defaults");
         }
-        y += count.div_ceil(cols) as f32 * (lh + gap * 0.6) + gap;
+        y += bh + gap * 2.0;
+    } else {
+        idx += group("World").len();
     }
-    txt_c(
-        &fit(
-            "Applied live: the agents stay and have to cope",
-            hint_s,
-            false,
-            w,
-        ),
-        x0,
-        y + hint_s * 0.5,
-        hint_s,
-        FAINT,
-        false,
-    );
-    y += hint_s * 2.2;
 
-    // --- Numbers ---
-    let row_h = u * 3.0;
-    let sb = u * 2.1;
-    let vw = u * 4.4;
-    let mut idx = 0usize;
-    for (title, fields) in &groups {
-        txt_c(title, x0, y + head * 0.6, head, TEXT, true);
-        y += head * 1.5;
-        for f in fields {
-            let card = Rect::new(x0, y, w, row_h);
-            if card.y + card.h >= r.y && card.y <= r.y + r.h {
-                rrect(card, u * 0.4, CARD);
-                let v = (f.get)(&app.next);
-                let plus = Rect::new(
-                    card.x + card.w - pad * 0.6 - sb,
-                    card.y + (row_h - sb) / 2.0,
-                    sb,
-                    sb,
+    // --- The rest, folded by default ---
+    for title in ["Food", "Population", "Bodies", "Costs per tick"] {
+        if section(app, title, x0, &mut y, w, u) {
+            let f = group(title);
+            field_rows(app, r, &f, x0, w, &mut y, &mut idx, &mut taken, u);
+            y += gap;
+        } else {
+            idx += group(title).len();
+        }
+    }
+
+    // --- Share ---
+    if section(app, "Share with Claude", x0, &mut y, w, u) {
+        txt_c(
+            &fit(SHARE_HINT, hint_s, false, w),
+            x0,
+            y + hint_s * 0.5,
+            hint_s,
+            DIM,
+            false,
+        );
+        y += hint_s * 1.4;
+        let sbh = u * 2.1;
+        if press_button(
+            Rect::new(x0, y, w, sbh),
+            "Share this experiment",
+            name_s * 0.9,
+            true,
+            &mut taken,
+        ) {
+            share_experiment(app);
+        }
+        y += sbh + gap * 2.0;
+    }
+
+    // --- Old numbered levels ---
+    if section(app, "Old numbered levels", x0, &mut y, w, u) {
+        txt_c(
+            &fit(
+                "The presets the dials replace; picking one turns the dials off",
+                hint_s,
+                false,
+                w,
+            ),
+            x0,
+            y + hint_s * 0.4,
+            hint_s,
+            DIM,
+            false,
+        );
+        y += hint_s * 1.6;
+        if let Some((_, p0)) = app.level_press {
+            let moved = Vec2::from(mouse_position()).distance(p0) > u * 0.6;
+            if moved
+                || !(is_mouse_button_down(MouseButton::Left)
+                    || is_mouse_button_released(MouseButton::Left))
+            {
+                app.level_press = None;
+            }
+        }
+        let cur = if app.world.cfg.dials.is_some() {
+            0
+        } else {
+            app.world.cfg.level
+        };
+        let cols = if w > u * 30.0 { 2 } else { 1 };
+        let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
+        let lh = u * 2.8;
+        for &(title, from, to) in LEVEL_GROUPS.iter() {
+            txt_c(title, x0, y + name_s * 0.6, name_s, DIM, true);
+            y += name_s * 1.5;
+            let count = (to - from + 1) as usize;
+            for i in 0..count {
+                let n = from + i as u8;
+                let rows = count.div_ceil(cols);
+                let (cx, cy) = (i / rows, i % rows);
+                let br = Rect::new(
+                    x0 + cx as f32 * (cw + gap),
+                    y + cy as f32 * (lh + gap * 0.6),
+                    cw,
+                    lh,
                 );
-                let val = Rect::new(plus.x - vw, card.y, vw, row_h);
-                let minus = Rect::new(val.x - sb, plus.y, sb, sb);
-                let text_w_max = minus.x - card.x - pad * 1.5;
-                txt_c(
-                    &fit(f.name, name_s, true, text_w_max),
-                    card.x + pad,
-                    card.y + row_h * 0.36,
-                    name_s,
-                    TEXT,
-                    true,
-                );
-                // New-world-only values that differ from the running world.
-                let pending = !f.live && (f.get)(&app.world.cfg) != v;
-                let hint = if pending {
-                    "On the next new world"
-                } else {
-                    f.hint
-                };
-                txt_c(
-                    &fit(hint, hint_s, false, text_w_max),
-                    card.x + pad,
-                    card.y + row_h * 0.7,
-                    hint_s,
-                    if pending { AMBER } else { DIM },
-                    false,
-                );
-                let vs = fmt_field(f, v);
-                let vt = text_w(&vs, name_s, true);
-                txt_c(
-                    &vs,
-                    val.x + (val.w - vt) / 2.0,
-                    val.y + val.h / 2.0,
-                    name_s,
-                    if pending { AMBER } else { TEXT },
-                    true,
-                );
-                for (b, dir, label) in [(minus, -1.0, "−"), (plus, 1.0, "+")] {
-                    if press_button(b, label, name_s * 1.2, false, &mut taken) {
-                        nudge(app, f, dir);
-                        app.hold = Some((idx, dir, now + 0.45));
-                    } else if let Some((hi, hd, t)) = app.hold {
-                        if hi == idx && hd == dir && hovered(b) && now >= t {
-                            nudge(app, f, dir);
-                            app.hold = Some((idx, dir, now + 0.07));
-                        }
+                level_row(br, n, n == cur, u);
+                if clicked_in(br) {
+                    app.level_press = Some((n, mouse_position().into()));
+                }
+                if app.level_press.is_some_and(|(p, _)| p == n)
+                    && is_mouse_button_released(MouseButton::Left)
+                {
+                    app.level_press = None;
+                    if hovered(br) && n != cur {
+                        set_level(app, n);
                     }
                 }
             }
-            y += row_h + gap * 0.6;
-            idx += 1;
+            y += count.div_ceil(cols) as f32 * (lh + gap * 0.6) + gap;
         }
-        y += gap;
     }
-
-    // --- Actions ---
-    let bh = u * 2.1;
-    let half = (w - gap) / 2.0;
-    let b1 = Rect::new(x0, y, half, bh);
-    let b2 = Rect::new(x0 + half + gap, y, half, bh);
-    if press_button(b1, "New world with these", name_s * 0.9, true, &mut taken) {
-        start_new_world(app);
-    }
-    if press_button(b2, "Reset to defaults", name_s * 0.9, false, &mut taken) {
-        let level = app.world.cfg.level;
-        app.next = Config::at_level(level);
-        for (_, fields) in &groups {
-            for f in fields.iter().filter(|f| f.live) {
-                (f.set)(&mut app.world.cfg, (f.get)(&app.next));
-            }
-        }
-        app.world.cfg.max_population = app.next.max_population;
-        app.world.cfg.min_population = app.next.min_population;
-        app.world.cfg.auto_level = app.next.auto_level;
-        app.world.cfg.auto_boost = app.next.auto_boost;
-        app.save_settings();
-        app.toast("Settings back to defaults");
-    }
-    y += bh + gap * 2.0;
+    y += gap * 2.0;
 
     let gl = unsafe { get_internal_gl() };
     gl.quad_gl.scissor(None);
@@ -3527,7 +3859,7 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
     let content = y + app.scroll - r.y;
     let max_scroll = (content - r.h).max(0.0);
     if hovered(r) {
-        app.scroll -= mouse_wheel().1 * u * 0.5;
+        app.scroll -= mouse_wheel().1 * u * 2.0;
         if is_mouse_button_pressed(MouseButton::Left) && !taken {
             app.drag_y = Some(mouse_position().1);
         }
@@ -3875,18 +4207,27 @@ async fn main() {
         let bar_h = u * 2.3;
         draw_rectangle(0.0, 0.0, sw, bar_h * 1.85, PANEL);
         let level = app.world.cfg.level;
-        let level_label = format!("Level {level}");
+        // What the world is set to, in two or three words (tap: Settings).
+        let level_label = match app.world.cfg.dials {
+            Some(d) => short_dials(&d),
+            None => format!("Old level {level}"),
+        };
+        let confirming = get_time() < app.confirm_new;
         let labels = [
             "",
             SPEEDS[app.speed].1,
             level_label.as_str(),
             if app.show_world {
-                "World on"
+                "Hide map"
             } else {
-                "World off"
+                "Show map"
             },
             "Save",
-            "New world",
+            if confirming {
+                "Sure? Tap again"
+            } else {
+                "New world"
+            },
         ];
         let margin = u * 0.4;
         let mut font = u * 0.72;
@@ -3924,12 +4265,11 @@ async fn main() {
             app.speed = (app.speed + 1) % SPEEDS.len();
         }
         if button(rects[2], labels[2], font, false) {
-            // The environment, raised by hand and applied live: the agents
-            // stay and have to cope. After the last level, back to 1.
-            let next = level % MAX_LEVEL + 1;
-            set_level(&mut app, next);
+            // The world's setting: open Settings at the top.
+            app.tab = Tab::Settings;
+            app.scroll = 0.0;
         }
-        if button(rects[3], labels[3], font, !app.show_world) {
+        if button(rects[3], labels[3], font, false) {
             app.show_world = !app.show_world;
             if !app.show_world && app.tab == Tab::Agent && app.selected.is_none() {
                 app.tab = Tab::Overview;
@@ -3944,8 +4284,14 @@ async fn main() {
             app.save();
             app.toast("Saved");
         }
-        if button(rects[5], labels[5], font, false) {
-            start_new_world(&mut app);
+        if button(rects[5], labels[5], font, confirming) {
+            // Two taps: a new world replaces this one.
+            if confirming {
+                app.confirm_new = 0.0;
+                start_new_world(&mut app);
+            } else {
+                app.confirm_new = get_time() + 3.0;
+            }
         }
 
         // --- Status line ---
@@ -3962,6 +4308,14 @@ async fn main() {
         ] {
             sx += txt_c(&value, sx, sy, ss, TEXT, true) + ss * 0.35;
             sx += txt_c(label, sx, sy, ss, DIM, false) + ss * 1.4;
+        }
+        if w.cfg.auto_level {
+            let st = match w.auto.status {
+                evobrain_core::auto::Status::Trial => "auto: trying a step".to_owned(),
+                evobrain_core::auto::Status::TopLevel => "auto: at the top".to_owned(),
+                _ => format!("auto: settling {:.0}%", w.auto.progress * 100.0),
+            };
+            sx += txt_c(&st, sx, sy, ss, DIM, false) + ss * 1.4;
         }
         if !app.show_world {
             let edible = kind_colour(&w.cfg, w.good_kind);
