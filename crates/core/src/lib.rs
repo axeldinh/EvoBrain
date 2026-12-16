@@ -11,12 +11,14 @@
 //! * [`report`]: experiment reports to share a run (summary, stats, save).
 //! * [`auto`]: raises the level by itself once the population settles.
 //! * [`photo`]: photos as items and panorama backgrounds.
+//! * [`motion`]: the retina's motion cells (brightening / darkening).
 
 pub mod auto;
 pub mod brain;
 pub mod camera;
 pub mod config;
 pub mod genome;
+pub mod motion;
 pub mod photo;
 pub mod report;
 pub mod rng;

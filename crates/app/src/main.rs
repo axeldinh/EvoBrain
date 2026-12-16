@@ -14,8 +14,8 @@ mod webcam;
 use evobrain_core::auto::MAX_BOOSTS;
 use evobrain_core::camera::{eye_height, Frame, Watcher};
 use evobrain_core::config::{
-    level_info, FIRST_BITE_LEVEL, FIRST_GREY_LEVEL, FIRST_MOTION_LEVEL, FIRST_PHOTO_LEVEL,
-    MAX_LEVEL,
+    level_info, FIRST_BITE_LEVEL, FIRST_CAMO_LEVEL, FIRST_GREY_LEVEL, FIRST_MOTION_LEVEL,
+    FIRST_PHOTO_LEVEL, MAX_LEVEL,
 };
 use evobrain_core::genome::{input_pixel, Role, N_BODY};
 use evobrain_core::stats::{Window, NOVICE_MEALS};
@@ -126,6 +126,8 @@ fn mix(a: Color, b: Color, t: f32) -> Color {
 
 /// Colours of the retina channels (neurons reading red, green, blue).
 const CH_COLOURS: [Color; 3] = [rgb(0xf87171), rgb(0x4ade80), rgb(0x60a5fa)];
+/// Motion cells: brightening, darkening.
+const MOTION_COLOURS: [Color; 2] = [rgb(0xfef08a), rgb(0x22d3ee)];
 const BG: Color = rgb(0x0b0e14);
 const PANEL: Color = rgb(0x121722);
 const CARD: Color = rgb(0x182030);
@@ -525,6 +527,32 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("hebb mix", GREEN, |w| Some(w.mean_hebb_mix))],
             ),
             chart(
+                "Evolved plasticity rule (ABCD)",
+                "Share of agents whose own rule A·pre·post + B·pre + C·post + D is on",
+                Percent,
+                vec![s("rule on", GREEN, |w| Some(w.abcd_share))],
+            ),
+            chart(
+                "ABCD coefficients",
+                "Mean among agents with the rule on (A > 0: Hebbian; D < 0: decay)",
+                Number,
+                vec![
+                    s("A pre·post", GREEN, |w| (w.abcd_share > 0.0).then_some(w.abcd_coef[0])),
+                    s("B pre", BLUE, |w| (w.abcd_share > 0.0).then_some(w.abcd_coef[1])),
+                    s("C post", AMBER, |w| (w.abcd_share > 0.0).then_some(w.abcd_coef[2])),
+                    s("D", RED, |w| (w.abcd_share > 0.0).then_some(w.abcd_coef[3])),
+                ],
+            ),
+            chart(
+                "ABCD rule: rate and work",
+                "Rate gene (all agents) and weight change per synapse per 1000 ticks",
+                Number,
+                vec![
+                    s("rate ×100", GREEN, |w| Some(w.mean_abcd_rate * 100.0)),
+                    s("change", VIOLET, |w| (w.abcd_share > 0.0).then_some(w.abcd_change)),
+                ],
+            ),
+            chart(
                 "Self-adjusting thresholds (gene)",
                 "Threshold raise per spike: busy neurons calm down (0 = off)",
                 Number,
@@ -775,6 +803,12 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![s("in sheets", GREEN, |w| Some(w.sheet_sensor_share))],
             ),
             chart(
+                "Motion cells",
+                "Share of sensor neurons that fire on change (brightening or darkening), not light",
+                Percent,
+                vec![s("motion cells", MOTION_COLOURS[0], |w| Some(w.motion_sensor_share))],
+            ),
+            chart(
                 "Colours the eyes read",
                 "Share of retina sensors on each channel (from level 7 all show grey)",
                 Percent,
@@ -824,6 +858,30 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 ],
             ),
             chart(
+                "Dials",
+                "The world's setting on each dial (0 easy, 1 hardest)",
+                Number,
+                vec![
+                    s("shape", GREEN, |w| w.dials_on.then_some(w.dials.shape)),
+                    s("motion", BLUE, |w| w.dials_on.then_some(w.dials.motion)),
+                    s("bites", PINK, |w| w.dials_on.then_some(w.dials.bites)),
+                    s("camouflage", AMBER, |w| w.dials_on.then_some(w.dials.camo)),
+                    s("photo", VIOLET, |w| w.dials_on.then_some(w.dials.photo)),
+                    s("likeness", RED, |w| w.dials_on.then_some(w.dials.alike)),
+                    dashed("map spread", DIM, |w| w.dials_on.then_some(w.dial_spread)),
+                ],
+            ),
+            chart(
+                "Easy side vs hard side",
+                "Accuracy on items born on the easy (left) and hard (right) half; dashed: share of meals on the hard half",
+                Percent,
+                vec![
+                    s("easy side", GREEN, |w| w.easy_accuracy),
+                    s("hard side", RED, |w| w.hard_accuracy),
+                    dashed("meals on hard side", DIM, |w| w.hard_meal_share),
+                ],
+            ),
+            chart(
                 "Moving vs still",
                 "Accuracy on drifting items and on still ones",
                 Percent,
@@ -840,6 +898,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![
                     s("speed", BLUE, |w| Some(w.food_speed)),
                     dashed("sway ÷10", AMBER, |w| Some(0.1 * w.wobble_b)),
+                    dashed("camouflaged kinds", GREEN, |w| Some(w.camo_kinds as f32)),
                 ],
             ),
             chart(
@@ -1149,6 +1208,8 @@ struct App {
     /// A level row being pressed: (level, where the press started). It is
     /// picked on release, unless the finger moved (then it was a scroll).
     level_press: Option<(u8, Vec2)>,
+    /// The old numbered levels are listed (else folded away).
+    show_levels: bool,
     style: Style,
     show: ShowState,
     /// Settings for the next "New world" (live settings are also applied
@@ -1339,6 +1400,7 @@ impl App {
             scroll: 0.0,
             drag_y: None,
             level_press: None,
+            show_levels: false,
             style: match style_path().and_then(|p| std::fs::read_to_string(p).ok()) {
                 Some(v) if v.trim() == "showcase" => Style::Showcase,
                 _ => Style::Simple,
@@ -2414,6 +2476,7 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
                 Some((_, c)) => CH_COLOURS[c],
                 None => VIOLET,
             },
+            Role::Sheet(c) if c >= 3 => MOTION_COLOURS[(c as usize - 3).min(1)],
             Role::Sheet(c) => CH_COLOURS[(c as usize).min(2)],
             Role::Motor(_) => AMBER,
             Role::Mouth => PINK,
@@ -2442,6 +2505,7 @@ fn draw_agent(app: &mut App, r: Rect, u: f32) {
         (CH_COLOURS[0], "red", true),
         (CH_COLOURS[1], "green", true),
         (CH_COLOURS[2], "blue pixel", true),
+        (MOTION_COLOURS[0], "motion", true),
         (VIOLET, "hunger/taste", true),
         (AMBER, "wheel", true),
         (PINK, "mouth", true),
@@ -2553,7 +2617,80 @@ struct Field {
 
 /// Settings grouped under a heading.
 fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
+    use evobrain_core::config::Dial;
+    fn dial(c: &Config, d: Dial) -> f32 {
+        c.dials.map_or(0.0, |x| x.get(d))
+    }
+    let dial_field = |name, hint, get: fn(&Config) -> f32, set: fn(&mut Config, f32)| Field {
+        name,
+        hint,
+        step: 0.05,
+        min: 0.0,
+        max: 1.0,
+        live: true,
+        whole: false,
+        get,
+        set,
+    };
     vec![
+        (
+            "Dials",
+            vec![
+                dial_field(
+                    "Shape",
+                    "0: lighter food, darker poison · 1: same greys, different order",
+                    |c| dial(c, Dial::Shape),
+                    |c, v| c.set_dial(Dial::Shape, v),
+                ),
+                dial_field(
+                    "Motion",
+                    "Items drift (to 0.5), then poison also sways (to 1)",
+                    |c| dial(c, Dial::Motion),
+                    |c, v| c.set_dial(Dial::Motion, v),
+                ),
+                dial_field(
+                    "Bites",
+                    "Touching feeds 1 − bites; outlining (mouth bites) takes over",
+                    |c| dial(c, Dial::Bites),
+                    |c, v| c.set_dial(Dial::Bites, v),
+                ),
+                dial_field(
+                    "Camouflage",
+                    "Items wear the brick wall's texture: food first, then poison",
+                    |c| dial(c, Dial::Camo),
+                    |c, v| c.set_dial(Dial::Camo, v),
+                ),
+                dial_field(
+                    "Photo",
+                    "The patterns blend into real photos (cat vs cup)",
+                    |c| dial(c, Dial::Photo),
+                    |c, v| c.set_dial(Dial::Photo, v),
+                ),
+                dial_field(
+                    "Photo likeness",
+                    "0: the cat brighter, the cup darker · 1: the cup has the cat's greys",
+                    |c| dial(c, Dial::Alike),
+                    |c, v| c.set_dial(Dial::Alike, v),
+                ),
+                dial_field(
+                    "Photo views",
+                    "Each item shows its photo its own way: zoomed, shifted, mirrored",
+                    |c| c.photo_views,
+                    |c, v| c.photo_views = v,
+                ),
+                dial_field(
+                    "Map gradient",
+                    "Dials vary across the map by this much: easy left, hard right",
+                    |c| c.dial_spread,
+                    |c, v| {
+                        if c.dials.is_none() {
+                            c.set_dials(Default::default());
+                        }
+                        c.dial_spread = v;
+                    },
+                ),
+            ],
+        ),
         (
             "Food",
             vec![
@@ -2858,7 +2995,11 @@ fn nudge(app: &mut App, f: &Field, dir: f32) {
     let v = ((v / f.step).round() * f.step).clamp(f.min, f.max);
     (f.set)(&mut app.next, v);
     if f.live {
+        let (d0, s0) = (app.world.cfg.dials, app.world.cfg.dial_spread);
         (f.set)(&mut app.world.cfg, v);
+        if app.world.cfg.dials != d0 || app.world.cfg.dial_spread != s0 {
+            app.world.dials_changed();
+        }
         // Keep the linked limits (min/max agents) in step too.
         app.world.cfg.max_population = app.next.max_population;
         app.world.cfg.min_population = app.next.min_population;
@@ -2916,12 +3057,13 @@ fn share_experiment(app: &mut App) {
 }
 
 /// Level paths shown as groups in the settings (title, first, last).
-const LEVEL_GROUPS: [(&str, u8, u8); 5] = [
+const LEVEL_GROUPS: [(&str, u8, u8); 6] = [
     ("Colour", 1, FIRST_GREY_LEVEL - 1),
     ("Greyscale", FIRST_GREY_LEVEL, FIRST_PHOTO_LEVEL - 1),
     ("Photos", FIRST_PHOTO_LEVEL, FIRST_MOTION_LEVEL - 1),
     ("Motion", FIRST_MOTION_LEVEL, FIRST_BITE_LEVEL - 1),
-    ("Mouths", FIRST_BITE_LEVEL, MAX_LEVEL),
+    ("Mouths", FIRST_BITE_LEVEL, FIRST_CAMO_LEVEL - 1),
+    ("Common fate", FIRST_CAMO_LEVEL, MAX_LEVEL),
 ];
 
 /// Draws a level in the list: number badge, name, and its one-line
@@ -3057,12 +3199,21 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
     y += sbh + gap * 2.0;
 
     // --- Level ---
-    txt_c("Level", x0, y + head * 0.6, head, TEXT, true);
+    txt_c("World", x0, y + head * 0.6, head, TEXT, true);
     y += head * 1.4;
     let cur = app.world.cfg.level;
     let (lname, ldesc) = level_info(cur);
+    let now_line = match app.world.cfg.dials {
+        Some(d) if app.world.cfg.dial_spread > 0.0 => format!(
+            "Dials: {} · ±{:.2} across the map (set them below)",
+            d.describe(),
+            app.world.cfg.dial_spread / 2.0
+        ),
+        Some(d) => format!("Dials: {} (set them below)", d.describe()),
+        None => format!("Old level {cur} · {lname}: {ldesc}"),
+    };
     txt_c(
-        &fit(&format!("{cur} · {lname}: {ldesc}"), hint_s, false, w),
+        &fit(&now_line, hint_s, false, w),
         x0,
         y + hint_s * 0.5,
         hint_s,
@@ -3131,7 +3282,19 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
     let cols = if w > u * 30.0 { 2 } else { 1 };
     let cw = (w - gap * (cols as f32 - 1.0)) / cols as f32;
     let lh = u * 2.8;
-    for (title, from, to) in LEVEL_GROUPS {
+    if toggle_card(
+        Rect::new(x0, y, w, u * 3.0),
+        "Old numbered levels",
+        "The 44 presets the dials replace (still loadable; a level turns dials off)",
+        app.show_levels,
+        u,
+        &mut taken,
+    ) {
+        app.show_levels = !app.show_levels;
+    }
+    y += u * 3.0 + gap * 0.6;
+    let groups_shown: &[(&str, u8, u8)] = if app.show_levels { &LEVEL_GROUPS } else { &[] };
+    for &(title, from, to) in groups_shown {
         txt_c(title, x0, y + name_s * 0.6, name_s, DIM, true);
         y += name_s * 1.5;
         let count = (to - from + 1) as usize;

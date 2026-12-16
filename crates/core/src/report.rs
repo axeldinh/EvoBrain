@@ -118,7 +118,14 @@ pub fn build(world: &World, history: &[Window], source: &str, unix_secs: u64) ->
     let (lname, ldesc) = level_info(cfg.level);
     let mut s = String::new();
 
-    let _ = writeln!(s, "# EvoBrain experiment: level {} ({lname})\n", cfg.level);
+    match cfg.dials {
+        Some(d) => {
+            let _ = writeln!(s, "# EvoBrain experiment: dials {}\n", d.describe());
+        }
+        None => {
+            let _ = writeln!(s, "# EvoBrain experiment: level {} ({lname})\n", cfg.level);
+        }
+    }
     let _ = writeln!(
         s,
         "Exported {date} from the {source}, build `{}`.\n",
@@ -146,7 +153,24 @@ pub fn build(world: &World, history: &[Window], source: &str, unix_secs: u64) ->
     founders.sort_unstable();
     founders.dedup();
     let _ = writeln!(s, "## Now\n");
-    let _ = writeln!(s, "- Level {}: {ldesc}", cfg.level);
+    match cfg.dials {
+        Some(d) => {
+            let _ = writeln!(
+                s,
+                "- Dials: {} (shape {:.2}, motion {:.2}, bites {:.2}, camouflage {:.2}, photo {:.2}); map spread {:.2}",
+                d.describe(),
+                d.shape,
+                d.motion,
+                d.bites,
+                d.camo,
+                d.photo,
+                cfg.dial_spread
+            );
+        }
+        None => {
+            let _ = writeln!(s, "- Level {}: {ldesc}", cfg.level);
+        }
+    }
     let _ = writeln!(
         s,
         "- Tick {} ({}), {} agents, {} founder lineages, max generation {max_gen}",
@@ -275,14 +299,14 @@ pub fn build(world: &World, history: &[Window], source: &str, unix_secs: u64) ->
     } else {
         let _ = writeln!(
             s,
-            "| id | founder | gen | age | energy | edible | poison | children | neurons | synapses | genes | hidden types | sensor types | sheets | hebb | childhood |"
+            "| id | founder | gen | age | energy | edible | poison | children | neurons | synapses | genes | hidden types | sensor types | sheets | hebb | ABCD rule | childhood |"
         );
-        let _ = writeln!(s, "|{}", "---|".repeat(16));
+        let _ = writeln!(s, "|{}", "---|".repeat(17));
         for a in best.iter().take(5) {
             let g = &a.genome;
             let _ = writeln!(
                 s,
-                "| {} | {} | {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.3} | {:.0} |",
+                "| {} | {} | {} | {} | {:.0} | {} | {} | {} | {} | {} | {} | {} | {} | {} | {:.3} | {} | {:.0} |",
                 a.id,
                 a.founder,
                 a.generation,
@@ -298,6 +322,14 @@ pub fn build(world: &World, history: &[Window], source: &str, unix_secs: u64) ->
                 g.sensor_types(),
                 g.sheets(),
                 g.hebb_mix,
+                if g.abcd_rate > 0.0 {
+                    format!(
+                        "{:.3}×({:+.1},{:+.1},{:+.1},{:+.1})",
+                        g.abcd_rate, g.abcd[0], g.abcd[1], g.abcd[2], g.abcd[3]
+                    )
+                } else {
+                    "off".into()
+                },
                 g.childhood,
             );
         }

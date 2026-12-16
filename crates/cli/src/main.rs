@@ -54,7 +54,7 @@ fn main() {
         _ => {
             eprintln!(
                 "EvoBrain headless runner\n\n\
-                 evobrain run [--preset level1..level41|forage|learn] [--level N] [--seed N] [--ticks N] [--every N] [--set key=json]...\n\
+                 evobrain run [--preset level1..level44|forage|learn] [--level N] [--dials shape=0.5,motion=0.2,…] [--spread X] [--seed N] [--ticks N] [--every N] [--set key=json]...\n\
                  \x20            [--csv log.csv] [--save world.json] [--load world.json] [--config cfg.json]\n\
                  evobrain config [--preset NAME]   print an editable config\n\
                  evobrain bench [--hidden N] [--ticks N] [--drive X]   brain speed: lazy vs dense synapse updates\n\
@@ -135,6 +135,7 @@ fn run(args: &[String]) {
     if let Some(l) = arg(args, "--level") {
         world.set_level(l.parse().unwrap_or_else(|_| die("bad level")));
     }
+    apply_dials(&mut world, args);
     // --set key=json changes any config field (after --level).
     apply_sets(&mut world, args);
     // --photo-a / --photo-b / --panorama FILE: your own photos.
@@ -307,6 +308,7 @@ fn probe(args: &[String]) {
     if let Some(l) = arg(args, "--level") {
         world.set_level(l.parse().unwrap_or_else(|_| die("bad level")));
     }
+    apply_dials(&mut world, args);
     let sets: Vec<&String> = args
         .windows(2)
         .filter(|w| w[0] == "--set")
@@ -351,6 +353,11 @@ fn probe(args: &[String]) {
 /// no wobble, no decoys. Whatever selectivity is left then does not come
 /// from seeing the items.
 fn lookalike(cfg: &mut Config) {
+    // With dials, the items' look comes from the dials: drop them, keeping
+    // the plain settings they made (the probe's world has no spread), so
+    // the lines below apply.
+    cfg.dials = None;
+    cfg.camo[1] = cfg.camo[0];
     cfg.colour_b = cfg.colour_a;
     cfg.banded_b = false;
     cfg.core_a = None;
@@ -613,5 +620,31 @@ fn load_photos(world: &mut World, args: &[String]) {
             _ => world.cfg.panorama = Some(name.clone()),
         }
         println!("{flag}: {path} → photo \"{name}\" ({tw}×{th})");
+    }
+}
+
+/// `--dials shape=0.5,motion=0.2` sets dials (turning them on; unnamed
+/// dials keep their value, or 0); `--spread X` sets how much they vary
+/// across the map.
+fn apply_dials(world: &mut World, args: &[String]) {
+    use evobrain_core::config::Dial;
+    if let Some(spec) = arg(args, "--dials") {
+        let mut d = world.cfg.dials.unwrap_or_default();
+        for part in spec.split(',').filter(|p| !p.is_empty()) {
+            let (k, v) = part
+                .split_once('=')
+                .unwrap_or_else(|| die("--dials needs name=value,…"));
+            let v: f32 = v.parse().unwrap_or_else(|_| die(&format!("--dials {k}: bad number")));
+            let dial = Dial::ALL
+                .into_iter()
+                .find(|x| x.name() == k || (k == "camo" && *x == Dial::Camo) || (k == "alike" && *x == Dial::Alike))
+                .unwrap_or_else(|| die(&format!("--dials: no dial {k} (shape, photo, motion, camo, bites, alike)")));
+            d.set(dial, v);
+        }
+        world.set_dials(d);
+    }
+    if let Some(x) = arg(args, "--spread") {
+        world.cfg.dial_spread = x.parse().unwrap_or_else(|_| die("bad --spread"));
+        world.refit_lean();
     }
 }

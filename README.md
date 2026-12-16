@@ -26,6 +26,16 @@ The genome does not list synapses. It holds rules for growing a brain:
   selection removes them. Which pixels and colours a brain reads evolves.
   Retina sensors sit on the brain sheet in retina order, so short-reach
   wiring rules give local receptive fields.
+- **Motion cells**: as in real retinas, each column of the eye's middle
+  row also has two transient cells: one fires when that spot of the world
+  gets brighter since the last tick, one when it gets darker. The angle the
+  body just turned is undone first (the brain's own motor command
+  predicts how the view slides: an efference copy), so a still world is
+  silent and what moves lights up. A sensor sheet can read them (channels
+  4 and 5, brightening and darkening, next to red, green and blue); the
+  camera eye undoes the gaze's own pan and zoom the same way. Setting
+  `motion_cells` (on by default) silences them, for controls. Stats:
+  share of sensors that are motion cells (Eyes page).
 - **Sensor sheets**: one gene for a whole row of sensor neurons on one
   colour channel, covering a stretch of the eye (placed in eye coordinates,
   0 = left edge, 1 = right edge), one neuron per column, each reading the
@@ -61,6 +71,15 @@ The genome does not list synapses. It holds rules for growing a brain:
   Δw = learning rate × (hebb_mix + dopamine) × eligibility. At 0 only
   meals teach; above 0 the brain also learns what goes with what while it
   just looks around (Hebbian learning), the way eyes learn edges.
+- **An evolved learning rule** (genes `abcd_rate`, `abcd`): besides spike
+  timing, every structural pass each synapse changes by
+  rate × (A·pre·post + B·pre + C·post + D), pre and post being the two
+  neurons' firing over the pass (Najarro & Risi 2020). One rule for the
+  whole brain, so evolution searches over learning rules, not weights:
+  Hebbian (A > 0), anti-Hebbian, decay (D < 0)… 30% of founders have it
+  on; it switches on or off by mutation. Stats (Learning page): share of
+  agents with the rule on, mean coefficients, rate and weight change per
+  synapse.
 - **Self-adjusting thresholds** (homeostasis): each spike raises a
   neuron's threshold a little, and the extra fades (genes `homeo_plus`,
   `homeo_tau`). Busy neurons calm down, quiet ones wake up, so Hebbian
@@ -108,8 +127,54 @@ The genome does not list synapses. It holds rules for growing a brain:
   left alive, all newcomers are random. (Stat: share of the living that
   descend from a random newcomer.)
 
-### Levels: a world that gets harder, by hand or by itself
-The **Level** button in the app (or `--level N` in the CLI) changes the
+### Dials: a world that gets harder, by hand or by itself
+Five dials, each from 0 (easy) to 1 (hardest), set the world (Settings ›
+Dials; CLI `--dials shape=0.5,motion=0.2`). They replace the numbered
+levels below, which were the rungs of these same ladders:
+
+| Dial | 0 → 1 | Old levels it covers |
+|---|---|---|
+| Shape | lighter food vs darker poison → the same greys in a different order | 7–20 (their greys, sizes, poison and brain costs, interpolated) |
+| Motion | still → drifting (0.5: all drift) → poison also seen swaying (1) | 32–36 |
+| Bites | touching feeds 1 − bites; outlining (mouth bites) takes over, biting background costs | 37–40 |
+| Camouflage | items take on the brick wall's texture, food first (0.5), then poison; the wall fades in | 42–43 |
+| Photo | the patterns blend into real photos (cat vs cup) | 21–24 |
+| Photo likeness | the cat shown brighter and the cup darker (a cue inside the photos) → the cup with exactly the cat's greys | 25 |
+
+All at 0 is old level 7; shape at k/13 is exactly old level 7 + k.
+
+Why likeness: on the old photo levels the pattern kept working while the
+photo faded in, so nothing selected for reading the photo, and lineages
+died once the pattern was gone. With photo at 1 and likeness at 0 the
+easy cue lives *inside* the photos (brighter vs darker), so a brain reads
+photo pixels from the start; raising likeness then moves the cue from
+brightness to the picture itself, in small steps, as the shape dial does
+for patterns.
+
+**Photo views** (setting `photo_views`, 0–1): each item shows its photo
+zoomed by up to ±30%, shifted and mirrored, from its own shade, so an
+object never looks quite the same twice (as through the camera).
+Any dial but shape above 0 also makes the world gentler the way the old
+photo and motion levels did (poison 45, food twice as fast), faded in over
+the dial's first quarter. The agents stay when a dial moves.
+
+**Map gradient** (Settings › Dials › Map gradient; CLI `--spread X`): the
+dials vary across the map. An item is born `spread × (x / width − ½)` dials
+harder than the setting, on every dial in play (above 0, or the next one
+auto level will raise): easy on the left edge, hard on the right. Instead
+of the whole world jumping a step, lineages can creep towards harder
+ground when they are ready, and the easy side keeps feeding them while
+they do. Stats (Eyes page): accuracy on items born on the easy and hard
+half, and the share of meals eaten on the hard half.
+
+**Auto level** with dials raises the next dial in the order shape →
+motion → bites → camouflage → photo by 0.05 when the population has
+settled, and steps back on a collapse (as below).
+
+### Old numbered levels (presets)
+The old levels are still there (Settings › Old numbered levels; CLI
+`--level N`), for older saves and to repeat old runs; picking one turns
+the dials off. A level changes the
 world while the agents stay, so a lineage that copes with one level gets a
 chance at the next. Or turn on **Auto level** (below) and let the world
 raise it when the population is ready. Levels only change what things look like and how the
@@ -158,6 +223,9 @@ world behaves; they never tell an agent what to do.
 | 39 Mostly bites | touching gives 20% | outlining |
 | 40 Only bites | touching gives nothing | eating = outlining the item (segmentation) |
 | 41 Bites inside out | level 20's same-grey patterns, eaten by bites only | telling and outlining |
+| 42 Camouflage | food wears the brick wall's own texture and drifts; poison plainly dark | seeing what moves together (common fate) |
+| 43 Both hidden | both kinds camouflaged; poison sways as it drifts | finding and telling apart by motion alone |
+| 44 Hidden bites | level 42, eaten mostly by bites (touching gives 20%) | outlining what moves together (segmentation by common fate) |
 
 On levels 9–31 food stays still (time to look before eating), poison costs
 60 energy instead of 25, and neurons, synapses and spikes cost a quarter
@@ -182,6 +250,17 @@ turning at random; blind agents then ate 3× more food than poison, just
 because a wanderer sweeps less ground than a glider and bumps into fewer
 agents.) At 36 both look exactly the same. Stats: accuracy on moving vs
 still items, drift speed, sway.
+
+**Common fate (42–44)**: the brick-wall panorama all around, and items
+that wear patches of the same bricks, each its own patch, with no haze.
+Held still they all but vanish into the wall (a camouflaged item changes
+the eye about a fifth as much as a plain dark one); moving, their texture
+moves together while the wall's does not. This is the cue infants use to
+find objects before they know any (Spelke), and the main teacher in the
+phone research plan (`research/phone-only-segmenting-brain.md` in the
+project): selection should favour brains that group what moves together.
+Start from a level-34 lineage. Stat: camouflaged kinds (Eyes, Motion
+chart), with accuracy on moving vs still items.
 
 **Mouths (37–41)**: a **mouth sheet** gene (`Role::Mouth`) is a row of
 neurons over a stretch of the eye, like a sensor sheet but as an output;

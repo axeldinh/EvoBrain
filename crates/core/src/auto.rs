@@ -325,7 +325,11 @@ impl AutoLevel {
             self.status = Status::Settled;
             return Action::Stay;
         }
-        if cfg.level >= MAX_LEVEL {
+        let at_top = match cfg.dials {
+            Some(d) => d.frontier().is_none(),
+            None => cfg.level >= MAX_LEVEL,
+        };
+        if at_top {
             self.status = Status::TopLevel;
             return Action::Stay;
         }
@@ -389,11 +393,19 @@ impl AutoLevel {
             Status::StillImproving => {
                 format!("Waiting: still improving ({})", sel(self.selectivity))
             }
-            Status::Trial => format!(
-                "Trying level {}: back down if it collapses ({:.0}%)",
-                cfg.level,
-                self.progress * 100.0
-            ),
+            Status::Trial => match cfg.dials {
+                Some(d) => format!(
+                    "Trying {}: back if it collapses ({:.0}%)",
+                    d.describe(),
+                    self.progress * 100.0
+                ),
+                None => format!(
+                    "Trying level {}: back down if it collapses ({:.0}%)",
+                    cfg.level,
+                    self.progress * 100.0
+                ),
+            },
+            Status::TopLevel if cfg.dials.is_some() => "Every dial at its hardest".into(),
             Status::TopLevel => "Last level reached".into(),
         }
     }
