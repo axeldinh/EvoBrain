@@ -880,12 +880,29 @@ impl Stats {
             }
         }
 
-        // What the eyes see: distance of each pixel from the background.
+        // What the eyes see: distance of each pixel from the background,
+        // over the pixels drawn (a 2D eye draws its middle row and the
+        // pixels its brain reads; see `world::sense`).
         let (mut contrast, mut contrast_n) = (0.0f32, 0usize);
+        let ceye = cfg.eye();
+        let mut drawn = vec![false; ceye.pixels()];
         for a in agents {
-            let end = (N_BODY + cfg.eye().pixels() * 3).min(a.last_sensors.len());
-            if end > N_BODY {
-                for (k, v) in a.last_sensors[N_BODY..end].iter().enumerate() {
+            let end = (N_BODY + ceye.pixels() * 3).min(a.last_sensors.len());
+            if end <= N_BODY {
+                continue;
+            }
+            for (p, d) in drawn.iter_mut().enumerate() {
+                *d = ceye.rows <= 1 || ceye.place(p).1 == ceye.mid();
+            }
+            for &(_, input) in &a.brain.sensor_neurons {
+                if let Some((p, _)) = input_pixel(input as usize) {
+                    if let Some(d) = drawn.get_mut(p) {
+                        *d = true;
+                    }
+                }
+            }
+            for (k, v) in a.last_sensors[N_BODY..end].iter().enumerate() {
+                if drawn.get(k / 3).copied().unwrap_or(false) {
                     contrast += (v - cfg.background[k % 3]).abs();
                     contrast_n += 1;
                 }
