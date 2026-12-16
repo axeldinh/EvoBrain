@@ -127,6 +127,12 @@ pub struct Config {
     /// an object never looks the same twice.
     #[serde(default)]
     pub photo_views: f32,
+    /// Poison pressure on top of the dials: their poison × this. Kept when
+    /// the dials move (by hand or by auto level), unlike a poison set by
+    /// hand. Once a lineage is established, more poison sharpens selection;
+    /// before, it can kill everyone.
+    #[serde(default = "one_f32")]
+    pub poison_scale: f32,
     /// The world's own photos (e.g. added with `evobrain run --photo-a`).
     #[serde(default)]
     pub custom_photos: Vec<crate::photo::Photo>,
@@ -206,7 +212,7 @@ pub struct Config {
     /// (see `auto::boost`), up to 3 times per level.
     #[serde(default)]
     pub auto_boost: bool,
-    /// Selectivity the population needs before the level goes up.
+    /// Selectivity the population needs before the next step (×1.5).
     #[serde(default = "auto_min_selectivity")]
     pub auto_min_selectivity: f32,
     /// Fewest ticks at a level before it goes up (doubled after each failed
@@ -244,6 +250,7 @@ impl Default for Config {
             dials: None,
             dial_spread: 0.0,
             photo_views: 0.0,
+            poison_scale: 1.0,
             panorama_mix: 1.0,
             motion_cells: true,
             pattern_swap: 0.0,
@@ -458,7 +465,10 @@ fn bite_threshold() -> f32 {
 }
 
 fn auto_min_selectivity() -> f32 {
-    2.0
+    // The photo path held ×1.4–1.8 near its end: a bar of ×2 would have
+    // stopped it. Settling (no newcomers, steady population, selectivity
+    // no longer rising) is the main test.
+    1.5
 }
 
 fn auto_min_ticks() -> u64 {
@@ -1195,6 +1205,7 @@ impl Config {
             self.contact_share = 1.0 - d.bites;
             self.bite_cost = 0.5 * d.bites * d.bites;
         }
+        self.poison_energy *= self.poison_scale.max(0.0);
     }
 
     /// The dials an item sees (with its lean across the map), if dials are on.

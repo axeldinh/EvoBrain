@@ -11,12 +11,24 @@
 //!
 //! after at least `auto_min_ticks` at the level. Then it watches the new
 //! level for `TRIAL_TICKS`: if the population needs newcomers or falls
-//! well below what it was, it steps back down, and waits twice as long
-//! before the next try (each failure doubles it again, up to ×8).
+//! well below what it was, it goes back.
 //!
-//! Like a level change by hand, this only changes the world, never the
-//! agents, and it depends only on the world's state: the same seed or save
-//! file still gives the same history.
+//! With dials (the usual case), what the runs taught it:
+//!
+//! * **Adaptive steps.** A step raises the next dial (see
+//!   `Dials::frontier`) by `step`, which starts at `START_STEP`. Each step
+//!   that holds through its trial makes the next one half as big again (up
+//!   to `MAX_STEP`); each collapse halves it (down to `MIN_STEP`). Early
+//!   steps can be big (photo likeness 0 → 0.33 held easily); near a cliff
+//!   they shrink by themselves (0.8 → 0.9 was the hard one).
+//! * **Rollback.** Before each step the world keeps a copy of its agents;
+//!   on a collapse it puts them back with the old dials, as if the step
+//!   had not happened (by hand, this was "save, try, reload"). Only the
+//!   smallest step waits longer after failing (twice as long each time, up
+//!   to ×8), as numbered levels always do.
+//!
+//! The copy is not saved in the world file: a world saved during a trial
+//! goes back by its dials only.
 
 use crate::config::{Config, MAX_LEVEL};
 use serde::{Deserialize, Serialize};
@@ -37,6 +49,10 @@ pub const TRIAL_TICKS: u64 = 150_000;
 /// was. A harder level always costs some agents; that alone is not one.
 pub const COLLAPSE_SHARE: f32 = 0.4;
 pub const COLLAPSE_SAMPLES: usize = 4;
+/// Dial step sizes (see the module notes).
+pub const START_STEP: f32 = 0.1;
+pub const MIN_STEP: f32 = 0.0125;
+pub const MAX_STEP: f32 = 0.25;
 
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
 struct Sample {
@@ -114,6 +130,12 @@ pub struct AutoLevel {
     pub boosts: u64,
     #[serde(default)]
     pub boosts_here: u32,
+    /// Size of the next dial step (0 = not started: `START_STEP`).
+    #[serde(default)]
+    pub step: f32,
+    /// Collapses undone by putting the agents back.
+    #[serde(default)]
+    pub rollbacks: u64,
 }
 
 /// Boosts allowed per level; each makes brains `BOOST_COST` times as
@@ -179,8 +201,22 @@ impl AutoLevel {
     /// Ticks needed at `level` before stepping up from it: longer after
     /// each failed try at the level above.
     pub fn needed_ticks(&self, cfg: &Config, level: u8) -> u64 {
+        // With dials, a failed step is answered by a smaller step; only
+        // the smallest waits longer.
+        if cfg.dials.is_some() && self.step() > MIN_STEP + 1e-6 {
+            return cfg.auto_min_ticks;
+        }
         let fails = self.fails_at(level.saturating_add(1)).min(3);
         cfg.auto_min_ticks << fails
+    }
+
+    /// The size of the next dial step.
+    pub fn step(&self) -> f32 {
+        if self.step <= 0.0 {
+            START_STEP
+        } else {
+            self.step.clamp(MIN_STEP, MAX_STEP)
+        }
     }
 
     pub fn fails_at(&self, level: u8) -> u32 {
@@ -259,6 +295,7 @@ impl AutoLevel {
                 self.fails[failed as usize] += 1;
                 self.trial = None;
                 self.steps_down += 1;
+                self.step = (self.step() * 0.5).max(MIN_STEP);
                 self.status = Status::Waiting;
                 self.progress = 0.0;
                 return Action::Down(t.from);
@@ -268,7 +305,9 @@ impl AutoLevel {
                 self.progress = (tick - t.since) as f32 / TRIAL_TICKS as f32;
                 return Action::Stay;
             }
+            // The step held: the next one may be bigger.
             self.trial = None;
+            self.step = (self.step() * 1.5).min(MAX_STEP);
         }
 
         let needed = self.needed_ticks(cfg, cfg.level);
@@ -368,7 +407,7 @@ impl AutoLevel {
     pub fn describe(&self, cfg: &Config) -> String {
         let sel = |s: Option<f32>| s.map(|x| format!("×{x:.1}")).unwrap_or("–".into());
         match self.status {
-            Status::Off => "Off: the level only changes by hand".into(),
+            Status::Off => "Off: the world only changes by hand".into(),
             Status::Settled => format!("Settled at {}", sel(self.selectivity)),
             Status::NoBoostLeft => format!(
                 "Stuck at {} below ×{:.1}: all {MAX_BOOSTS} boosts used here",
@@ -377,8 +416,12 @@ impl AutoLevel {
             ),
             Status::Waiting => {
                 let needed = self.needed_ticks(cfg, cfg.level);
+                let next = match cfg.dials.and_then(|d| d.frontier()) {
+                    Some(f) => format!(" · next: {} +{:.3}", f.name(), self.step()),
+                    None => String::new(),
+                };
                 format!(
-                    "Settling in: {:.0}% of {}k ticks",
+                    "Settling in: {:.0}% of {}k ticks{next}",
                     self.progress * 100.0,
                     needed / 1000
                 )
@@ -395,7 +438,7 @@ impl AutoLevel {
             }
             Status::Trial => match cfg.dials {
                 Some(d) => format!(
-                    "Trying {}: back if it collapses ({:.0}%)",
+                    "Trying {}: agents put back if it collapses ({:.0}%)",
                     d.describe(),
                     self.progress * 100.0
                 ),
@@ -459,6 +502,32 @@ mod tests {
         let ups = feed(&mut a, &c, &mut t, 20, 150, 4, &mut r);
         assert_eq!(ups, vec![4]);
         assert_eq!(a.steps_up, 1);
+    }
+
+    #[test]
+    fn dial_steps_grow_when_they_hold_and_shrink_on_a_collapse() {
+        let mut c = Config::with_dials(crate::config::Dials::default());
+        c.auto_level = true;
+        c.auto_min_ticks = 50_000;
+        let mut a = AutoLevel::default();
+        let (mut t, mut r) = (0, 0);
+        assert_eq!(a.step(), START_STEP);
+        assert_eq!(feed(&mut a, &c, &mut t, 25, 150, 4, &mut r).len(), 1);
+        // The trial passes: the next step is 1.5 times as big. (Still
+        // settled, it steps up again right after.)
+        let mut ups = 0;
+        for _ in 0..(TRIAL_TICKS / PERIOD) as usize + 1 {
+            ups += feed(&mut a, &c, &mut t, 1, 150, 4, &mut r).len();
+        }
+        assert!((a.step() - START_STEP * 1.5).abs() < 1e-6);
+        assert_eq!(ups, 1, "the next step up, within the same samples");
+        // A collapse (newcomers) during that trial: back, half the step.
+        r += 5;
+        let downs = feed(&mut a, &c, &mut t, 1, 150, 4, &mut r);
+        assert_eq!(downs.len(), 1);
+        assert!((a.step() - START_STEP * 0.75).abs() < 1e-6, "step {} status {:?}", a.step(), a.status);
+        // With dials and steps left to shrink, no doubled wait.
+        assert_eq!(a.needed_ticks(&c, c.level), c.auto_min_ticks);
     }
 
     #[test]

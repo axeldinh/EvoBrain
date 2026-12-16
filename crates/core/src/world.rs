@@ -332,6 +332,10 @@ pub struct World {
     /// Dials before auto level's last step up (to go back on a collapse).
     #[serde(default)]
     pub dials_before: Option<crate::config::Dials>,
+    /// The agents before auto level's last step up, put back if the step
+    /// makes the population collapse (not saved: see `auto`).
+    #[serde(skip)]
+    pub checkpoint: Option<Vec<Agent>>,
 }
 
 /// Uniform grid over item positions, rebuilt each tick.
@@ -438,6 +442,7 @@ impl World {
             stats: Stats::default(),
             auto: Default::default(),
             dials_before: None,
+            checkpoint: None,
         }
     }
 
@@ -459,6 +464,7 @@ impl World {
             stats: Stats::default(),
             auto: Default::default(),
             dials_before: None,
+            checkpoint: None,
         };
         w.fit_rocks();
         for _ in 0..w.cfg.initial_population {
@@ -1001,6 +1007,11 @@ impl World {
             poison,
             self.stats.reseeds,
         );
+        self.apply_auto(action);
+    }
+
+    /// Carry out what auto level decided.
+    pub(crate) fn apply_auto(&mut self, action: crate::auto::Action) {
         let level = match action {
             crate::auto::Action::Stay => return,
             crate::auto::Action::Boost => {
@@ -1009,19 +1020,26 @@ impl World {
                 return;
             }
             crate::auto::Action::Up(l) | crate::auto::Action::Down(l) => {
+                let up = matches!(action, crate::auto::Action::Up(_));
+                if up {
+                    // Keep the agents, to put back if the step collapses.
+                    self.checkpoint = Some(self.agents.clone());
+                } else if let Some(agents) = self.checkpoint.take() {
+                    self.agents = agents;
+                    self.auto.rollbacks += 1;
+                }
                 if let Some(d) = self.cfg.dials {
-                    // Dials: up = the frontier dial one step further; down
-                    // = back to the dials before that step.
-                    let next = match action {
-                        crate::auto::Action::Up(_) => {
-                            self.dials_before = Some(d);
-                            let mut n = d;
-                            if let Some(f) = d.frontier() {
-                                n.set(f, d.get(f) + crate::config::DIAL_STEP);
-                            }
-                            n
+                    // Dials: up = the frontier dial one (adaptive) step
+                    // further; down = back to the dials before that step.
+                    let next = if up {
+                        self.dials_before = Some(d);
+                        let mut n = d;
+                        if let Some(f) = d.frontier() {
+                            n.set(f, d.get(f) + self.auto.step());
                         }
-                        _ => self.dials_before.take().unwrap_or(d),
+                        n
+                    } else {
+                        self.dials_before.take().unwrap_or(d)
                     };
                     self.cfg.set_dials(next);
                     self.fit_rocks();
@@ -1052,6 +1070,8 @@ impl World {
         w.auto_progress = self.auto.progress;
         w.auto_boost = self.cfg.auto_boost;
         w.auto_boosts = self.auto.boosts;
+        w.auto_step = if self.cfg.dials.is_some() { self.auto.step() } else { 0.0 };
+        w.auto_rollbacks = self.auto.rollbacks;
         w
     }
 
@@ -2275,6 +2295,26 @@ mod tests {
                 eprintln!("eye {px}x{rows} dist {d}: max pixel diff {max:.3}, pixels differing by >2 noise sd: {big}");
             }
         }
+    }
+
+    #[test]
+    fn auto_steps_dials_and_puts_agents_back_on_a_collapse() {
+        use crate::auto::Action;
+        use crate::config::Dials;
+        let mut cfg = Config::with_dials(Dials { shape: 1.0, photo: 1.0, ..Dials::default() });
+        cfg.initial_population = 20;
+        let mut w = World::new(cfg, 5);
+        let ids: Vec<u64> = w.agents.iter().map(|a| a.id).collect();
+        w.apply_auto(Action::Up(0));
+        // Likeness is next (photo at 1), by the starting step.
+        assert!((w.cfg.dials.unwrap().alike - crate::auto::START_STEP).abs() < 1e-6);
+        assert!(w.checkpoint.is_some());
+        // The step "collapses": everyone dies, then auto goes back.
+        w.agents.clear();
+        w.apply_auto(Action::Down(0));
+        assert_eq!(w.cfg.dials.unwrap().alike, 0.0);
+        assert_eq!(w.agents.iter().map(|a| a.id).collect::<Vec<_>>(), ids);
+        assert_eq!(w.auto.rollbacks, 1);
     }
 
     #[test]

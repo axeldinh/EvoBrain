@@ -744,12 +744,19 @@ fn charts(tab: Tab) -> Vec<Chart> {
             ),
             chart(
                 "Auto level",
-                "Settings › Auto level: steps up, and back down after a collapse",
+                "Settings › Auto level: steps on, steps back after a collapse, agents put back",
                 Count,
                 vec![
                     s("up", GREEN, |w| Some(w.auto_steps_up as f32)),
                     s("back down", RED, |w| Some(w.auto_steps_down as f32)),
+                    dashed("agents put back", AMBER, |w| Some(w.auto_rollbacks as f32)),
                 ],
+            ),
+            chart(
+                "Auto level: step size",
+                "Next dial step: grows ×1.5 when a step holds, halves on a collapse",
+                Number,
+                vec![s("step", GREEN, |w| (w.auto_step > 0.0).then_some(w.auto_step))],
             ),
             chart(
                 "Auto boost",
@@ -1469,6 +1476,8 @@ impl App {
         };
         let mut done = 0u32;
         let level_before = self.world.cfg.level;
+        let dials_before = self.world.cfg.dials;
+        let rollbacks_before = self.world.auto.rollbacks;
         let boosts_before = self.world.auto.boosts;
         loop {
             if steps != 0 && done >= steps {
@@ -1492,9 +1501,21 @@ impl App {
                 }
             }
         }
-        // The auto level moved: new worlds follow, and say so.
+        // Auto level moved the dials: new worlds follow, and say so.
         let level = self.world.cfg.level;
-        if level != level_before {
+        let dials_now = self.world.cfg.dials;
+        if dials_now != dials_before {
+            if let Some(d) = dials_now {
+                self.next.set_dials(d);
+                self.save_settings();
+                let back = self.world.auto.rollbacks != rollbacks_before;
+                self.toast(&if back {
+                    format!("Auto level: collapse, agents put back · {}", d.describe())
+                } else {
+                    format!("Auto level: settled, now {}", d.describe())
+                });
+            }
+        } else if level != level_before && dials_now.is_none() {
             self.next.apply_level(level);
             self.save_settings();
             let (name, _) = level_info(level);
@@ -1506,7 +1527,7 @@ impl App {
             self.toast(&format!("Auto level: {how} level {level} · {name}"));
         }
         // An auto boost: the settings page shows the new values.
-        if self.world.auto.boosts != boosts_before && level == level_before {
+        if self.world.auto.boosts != boosts_before && level == level_before && dials_now == dials_before {
             let c = &self.world.cfg;
             self.next.neuron_cost = c.neuron_cost;
             self.next.synapse_cost = c.synapse_cost;
@@ -2678,6 +2699,22 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
                     |c| c.photo_views,
                     |c, v| c.photo_views = v,
                 ),
+                Field {
+                    name: "Poison ×",
+                    hint: "Poison on top of the dials; kept when they move. More once a lineage is established",
+                    step: 0.25,
+                    min: 0.25,
+                    max: 4.0,
+                    live: true,
+                    whole: false,
+                    get: |c| c.poison_scale,
+                    set: |c, v| {
+                        if c.dials.is_some() && c.poison_scale > 0.0 {
+                            c.poison_energy *= v / c.poison_scale;
+                        }
+                        c.poison_scale = v;
+                    },
+                },
                 dial_field(
                     "Map gradient",
                     "Dials vary across the map by this much: easy left, hard right",
@@ -2924,7 +2961,7 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
             vec![
                 Field {
                     name: "Selectivity needed",
-                    hint: "Above it auto level goes up; below it, if stuck, auto boost helps",
+                    hint: "Settled above it, auto level steps on; below it, if stuck, auto boost helps",
                     step: 0.5,
                     min: 1.0,
                     max: 10.0,
@@ -2934,8 +2971,8 @@ fn settings_fields() -> Vec<(&'static str, Vec<Field>)> {
                     set: |c, v| c.auto_min_selectivity = v,
                 },
                 Field {
-                    name: "Ticks per level (min)",
-                    hint: "Fewest ticks at a level before auto goes up; doubled after a failed try",
+                    name: "Ticks per step (min)",
+                    hint: "Fewest ticks before auto steps on; failed steps get smaller instead",
                     step: 50_000.0,
                     min: 50_000.0,
                     max: 5_000_000.0,
@@ -3225,7 +3262,7 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
     // Auto level and auto boost: on / off, and what they are waiting for.
     let status = app.world.auto.describe(&app.world.cfg);
     let on = app.world.cfg.auto_level;
-    let off_hint = "Goes up once the population settles; back down if it collapses";
+    let off_hint = "Steps the next dial once the population settles; puts the agents back if it collapses";
     if toggle_card(
         Rect::new(x0, y, w, u * 3.0),
         "Auto level",
@@ -3238,9 +3275,9 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
         app.next.auto_level = !on;
         app.save_settings();
         app.toast(if on {
-            "Auto level off: the level changes only by hand"
+            "Auto level off: the world changes only by hand"
         } else {
-            "Auto level on: it goes up once the population settles"
+            "Auto level on: it steps on once the population settles"
         });
     }
     y += u * 3.0 + gap * 0.6;
@@ -3423,8 +3460,10 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
         start_new_world(app);
     }
     if press_button(b2, "Reset to defaults", name_s * 0.9, false, &mut taken) {
-        let level = app.world.cfg.level;
-        app.next = Config::at_level(level);
+        app.next = match app.world.cfg.dials {
+            Some(d) => Config::with_dials(d),
+            None => Config::at_level(app.world.cfg.level),
+        };
         for (_, fields) in &groups {
             for f in fields.iter().filter(|f| f.live) {
                 (f.set)(&mut app.world.cfg, (f.get)(&app.next));
@@ -3437,7 +3476,25 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
         app.save_settings();
         app.toast("Settings back to defaults");
     }
-    y += bh + gap * 2.0;
+    // The recipe that reached same-grey cat vs cup (old level 25): a wide
+    // eye, photos only, the cue starting inside the photos, auto level
+    // raising photo likeness.
+    let b3 = Rect::new(x0, y + bh + gap * 0.6, w, bh);
+    if press_button(b3, "New world: photo path (24×5 eye, auto)", name_s * 0.9, false, &mut taken) {
+        let mut c = Config::with_dials(evobrain_core::config::Dials {
+            shape: 1.0,
+            photo: 1.0,
+            ..Default::default()
+        });
+        c.retina_pixels = 24;
+        c.retina_rows = 5;
+        c.auto_level = true;
+        app.next = c;
+        start_new_world(app);
+        app.save_settings();
+        app.toast("Photo path: auto level raises photo likeness as lineages settle (millions of ticks)");
+    }
+    y += bh * 2.0 + gap * 2.6;
 
     let gl = unsafe { get_internal_gl() };
     gl.quad_gl.scissor(None);

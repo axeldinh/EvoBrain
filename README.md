@@ -167,9 +167,18 @@ ground when they are ready, and the easy side keeps feeding them while
 they do. Stats (Eyes page): accuracy on items born on the easy and hard
 half, and the share of meals eaten on the hard half.
 
-**Auto level** with dials raises the next dial in the order shape →
-motion → bites → camouflage → photo by 0.05 when the population has
-settled, and steps back on a collapse (as below).
+**Auto level** with dials steps the next dial once the population has
+settled (see Auto level below): a dial already in play first (photo
+likeness as soon as photo is at 1), else the order shape → motion → bites
+→ camouflage → photo → likeness.
+
+**Poison ×** (Settings › Dials; `poison_scale`): poison on top of the
+dials, kept when they move. A poison set by hand is reset by the next dial
+move; this is not.
+
+**Photo path** (Settings › "New world: photo path"): the recipe that
+reached same-grey cat vs cup (old level 25) in 2 seeds of 3: a 24×5 eye,
+shape 1, photo 1, likeness 0, Auto level on. It takes millions of ticks.
 
 ### Old numbered levels (presets)
 The old levels are still there (Settings › Old numbered levels; CLI
@@ -292,20 +301,36 @@ The full plan, up to segmenting objects on a phone or webcam image, is in
 
 ### Auto level
 **Settings › Auto level** (CLI: `--set auto_level=true`; off by default)
-raises the level by one when the population has settled, so a long run
-keeps getting harder without anyone touching the settings. Every 5000
+steps the world on when the population has settled, so a long run keeps
+getting harder without anyone touching the settings. Every 5000
 ticks the world takes a sample; it steps up when, over the last 100k
 ticks:
 
 - no newcomers were needed (the population feeds itself),
 - the population's size has settled (two halves within 15%),
-- selectivity is at least *Selectivity needed* (×2 by default),
+- selectivity is at least *Selectivity needed* (×1.5 by default; the
+  photo path held ×1.4–1.8 near its end),
 - and selectivity has stopped improving (less than +10%),
 
-after at least *Ticks per level* (200k by default) at the level. Then it
-watches the new level for 150k ticks: if the population needs newcomers or
-falls below 40% of what it was, it steps back down and waits twice as long
-before the next try (×4, ×8 after more failures). A smaller population at
+after at least *Ticks per step* (200k by default). Then it watches the
+new setting for 150k ticks: if the population needs newcomers or falls
+below 40% of what it was, it goes back.
+
+With dials (what the runs taught it):
+- **Adaptive steps.** A step raises the dial by 0.1 at first; each step
+  that holds makes the next 1.5 times as big (up to 0.25), each collapse
+  halves it (down to 0.0125). Early steps go fast; near a cliff they
+  shrink by themselves.
+- **Agents put back.** Before each step the world keeps a copy of its
+  agents; on a collapse it puts them back with the old dials, as if the
+  step never happened (the "save, try, reload" done by hand in the runs).
+  The copy is not in the save file: a world saved mid-trial goes back by
+  its dials only.
+- Only the smallest step waits longer after failing.
+
+With old numbered levels it steps up by one level, puts the agents back
+on a collapse, and waits twice as long before the next try (×4, ×8 after
+more failures). A smaller population at
 a harder level is expected and is not a collapse. Like a level change by
 hand, it only changes the world, and it depends only on the world's state,
 so runs stay reproducible. A level picked by hand resets its count.
