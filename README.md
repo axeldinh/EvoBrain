@@ -486,6 +486,12 @@ its pixels keep their inputs at any number of rows, so rows can be
 switched on, raised or switched off under a living population (app:
 Settings › Eye rows; CLI: `--set retina_rows=3`). Sensor sheets have a
 `rows` gene (centred on the middle row; only rows the eye has count).
+Single sensors can read any pixel of the eye: a new one picks any pixel,
+and one that drifts can move to the pixel above or below as well as to
+the side. (Founders start on the middle row. Before Dec 16, 2026 single
+sensors stayed on the middle row; only sheets reached the other rows. See
+`docs/run-notes-2026-12-any-row-sensors.md`.) With one row nothing
+changes.
 
 **Only what is read is drawn.** Off the middle row, an agent's eye draws
 only the pixels its brain reads (its sensor neurons, sheets included); the
