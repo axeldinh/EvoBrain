@@ -72,3 +72,28 @@ Candidates:
 - a wider eye (24–48 columns; a new world) on this same path;
 - photos that are easier as pictures (two objects with clearly different shapes);
 - many more ticks per step near the end (auto level, on the Mac, overnight).
+
+## Wider eye: 24 columns × 5 rows (new worlds), from scratch on the photo path
+Seeds 1 and 2: photo 1, likeness 0 from scratch (no level-7 start), then up the likeness dial; steps of 800k / 400k / 800k… ticks. The chain stops when a lineage collapses.
+
+| likeness | seed 1 | seed 2 | (12×5 eye, for comparison) |
+|---|---|---|---|
+| 0 | ×9.2 | ×12.8 | ×9.8 / ×7.4 |
+| 0.33 | ×7.5 | ×9.4 | ×6.7 / ×5.2 |
+| 0.67 | ×4.2 | ×4.5 | ×2.7 / ×2.4 |
+| 0.8 | ×2.7 | ×2.3 | ×1.5 / ×1.4 |
+| 0.9 | ×1.5 → ×1.8 (survives) | collapse | collapse / collapse |
+| **1 (old level 25)** | **×1.4 (survives, 800k ticks)** | — | — |
+
+**Seed 1 is the first lineage to tell a cat from a cup with exactly the same greys.**
+- Frozen probe at likeness 1: ×1.42.
+- Control probe (both kinds look alike): ×0.97.
+- The one-pixel cue is 0.
+
+Its brains grew from 39 to 83 neurons between likeness 0.9 and 1, now read 12.4 pixels (from 2.4), and 11% of their sensors are motion cells.
+
+At likeness 1 the likeness-0.67 brains still preferred the cup (×0.55); the likeness-0.9 brains were already neutral (×1.02). The picture-reading formed during the 0.9 and 1 steps.
+
+One seed of two, so this is a first existence proof, not a rate.
+
+Takeaway: the wider eye was what was missing. Every step held a better selectivity than with 12 columns, and the last steps became possible.
