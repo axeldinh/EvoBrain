@@ -338,6 +338,10 @@ pub struct World {
     /// Dials before auto level's last step up (to go back on a collapse).
     #[serde(default)]
     pub dials_before: Option<crate::config::Dials>,
+    /// The agents before auto level's last step up, put back if the step
+    /// collapses (not saved in the world file: see `auto`).
+    #[serde(skip)]
+    pub checkpoint: Option<Vec<Agent>>,
 }
 
 /// Uniform grid over item positions, rebuilt each tick.
@@ -444,6 +448,7 @@ impl World {
             stats: Stats::default(),
             auto: Default::default(),
             dials_before: None,
+            checkpoint: None,
         }
     }
 
@@ -465,6 +470,7 @@ impl World {
             stats: Stats::default(),
             auto: Default::default(),
             dials_before: None,
+            checkpoint: None,
         };
         w.fit_rocks();
         for _ in 0..w.cfg.initial_population {
@@ -1009,6 +1015,24 @@ impl World {
             poison,
             self.stats.reseeds,
         );
+        self.apply_auto(action);
+    }
+
+    /// Carry out what auto level decided.
+    pub(crate) fn apply_auto(&mut self, action: crate::auto::Action) {
+        match action {
+            crate::auto::Action::Up(_) => {
+                // Keep the agents, to put back if the step collapses.
+                self.checkpoint = Some(self.agents.clone());
+            }
+            crate::auto::Action::Down(_) => {
+                if let Some(agents) = self.checkpoint.take() {
+                    self.agents = agents;
+                    self.auto.rollbacks += 1;
+                }
+            }
+            _ => {}
+        }
         let level = match action {
             crate::auto::Action::Stay => return,
             crate::auto::Action::Boost if self.cfg.dials.is_some() => {
@@ -1069,6 +1093,7 @@ impl World {
             0.0
         };
         w.boosts_kept = self.cfg.boosts;
+        w.auto_rollbacks = self.auto.rollbacks;
         w
     }
 
@@ -2344,6 +2369,47 @@ mod tests {
                 eprintln!("eye {px}x{rows} dist {d}: max pixel diff {max:.3}, pixels differing by >2 noise sd: {big}");
             }
         }
+    }
+
+    #[test]
+    fn auto_puts_agents_back_on_a_collapse() {
+        use crate::auto::Action;
+        use crate::config::Dials;
+        let mut cfg = Config::with_dials(Dials { shape: 1.0, photo: 1.0, ..Dials::default() });
+        cfg.initial_population = 20;
+        let mut w = World::new(cfg, 5);
+        let ids: Vec<u64> = w.agents.iter().map(|a| a.id).collect();
+        let before = w.cfg.dials.unwrap();
+        w.apply_auto(Action::Up(0));
+        assert_ne!(w.cfg.dials.unwrap(), before);
+        assert!(w.checkpoint.is_some());
+        // The step "collapses": everyone dies, then auto goes back.
+        w.agents.clear();
+        w.apply_auto(Action::Down(0));
+        assert_eq!(w.cfg.dials.unwrap(), before);
+        assert_eq!(w.agents.iter().map(|a| a.id).collect::<Vec<_>>(), ids);
+        assert_eq!(w.auto.rollbacks, 1);
+        assert_eq!(w.snapshot().auto_rollbacks, 1);
+        // A second "down" with no copy left changes no agents.
+        w.agents.truncate(3);
+        w.apply_auto(Action::Down(0));
+        assert_eq!(w.agents.len(), 3);
+        assert_eq!(w.auto.rollbacks, 1);
+    }
+
+    #[test]
+    fn auto_puts_agents_back_on_numbered_levels_too() {
+        use crate::auto::Action;
+        let mut cfg = Config::at_level(7);
+        cfg.initial_population = 12;
+        let mut w = World::new(cfg, 3);
+        let n = w.agents.len();
+        w.apply_auto(Action::Up(8));
+        assert_eq!(w.cfg.level, 8);
+        w.agents.truncate(2);
+        w.apply_auto(Action::Down(7));
+        assert_eq!(w.cfg.level, 7);
+        assert_eq!(w.agents.len(), n);
     }
 
     #[test]
