@@ -97,3 +97,20 @@ At likeness 1 the likeness-0.67 brains still preferred the cup (×0.55); the lik
 One seed of two, so this is a first existence proof, not a rate.
 
 Takeaway: the wider eye was what was missing. Every step held a better selectivity than with 12 columns, and the last steps became possible.
+
+## More seeds, and photo views
+**Seed 3**, the same 24×5 path, reached likeness 1 too:
+
+| likeness | 0 | 0.33 | 0.67 | 0.8 | 0.9 | 1 |
+|---|---|---|---|---|---|---|
+| selectivity | ×11.4 | ×7.8 | ×3.8 | ×3.0 | ×2.3 | ×2.1 |
+
+Frozen probe at likeness 1: ×2.02. Control: ×1.00. Its brains have 117 neurons and read 21 pixels, 24% of them off the middle row; 11% of its sensors are motion cells.
+
+So far the 24×5 path reaches old level 25 in **2 seeds of 3** (1 and 3). Seed 2 died at 0.9.
+
+**Photo views** (each item shows its photo zoomed by up to ±30%, shifted and mirrored):
+- Added to seed 1's likeness-1 lineage: views 0.5 brought the population down to newcomers, views 1 killed it at once, and so did views 0.25. That lineage is too fragile at likeness 1 to absorb a new difficulty.
+- **Seed 4**, views 0.5 from the very start of the 24×5 path: ×7.6 at likeness 0, ×5.3, ×3.1, ×1.9 at 0.8. It died at 0.9.
+
+Next for views: their own small steps, *after* a lineage is established at likeness 1 and has time to strengthen (seed 3, at ×2, is the better candidate).
