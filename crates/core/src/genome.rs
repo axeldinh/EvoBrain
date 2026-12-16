@@ -348,17 +348,48 @@ fn clamp(x: f32, lo: f32, hi: f32) -> f32 {
 
 /// Where a sensor for `input` sits on the brain sheet: retina sensors in
 /// retina order along y, one column per colour; body sensors anywhere.
-fn sensor_place(input: usize, px: usize, rng: &mut Rng) -> (f32, f32) {
+///
+/// `px` = eye columns, `rows` = eye rows. A pixel off the middle row sits
+/// at its column, shifted across a little by its row (as sheets do).
+fn sensor_place(input: usize, px: usize, rows: usize, rng: &mut Rng) -> (f32, f32) {
     match input_pixel(input) {
+        Some((p, c)) if p >= px && px > 0 && rows > 1 => {
+            let (col, row) = Eye::new(px, rows).place(p);
+            let off = row as f32 - (rows / 2) as f32;
+            (
+                (0.03 + 0.06 * c as f32 + 0.012 * off).clamp(0.0, 1.0),
+                (col as f32 + 0.5) / px as f32,
+            )
+        }
         Some((p, c)) => (0.03 + 0.06 * c as f32, (p as f32 + 0.5) / px.max(1) as f32),
         None => (0.2, rng.f32()),
     }
 }
 
 /// A new world value for a sensor that mutates.
-fn retarget(input: usize, px: usize, rng: &mut Rng) -> usize {
-    let n = n_inputs(px);
+///
+/// With rows (`rows` > 1), a pixel's neighbour can be the one above or
+/// below, and "anywhere" is any pixel of the whole eye.
+fn retarget(input: usize, px: usize, rows: usize, rng: &mut Rng) -> usize {
+    let n = n_inputs(px * rows.max(1));
     match input_pixel(input) {
+        Some((p, c)) if rows > 1 && px > 0 && p < px * rows && rng.chance(0.7) => {
+            let eye = Eye::new(px, rows);
+            if rng.chance(0.7) {
+                let (col, row) = eye.place(p);
+                let up = rng.chance(0.5);
+                let (col, row) = if rng.chance(0.5) {
+                    // Across.
+                    (if up { col.saturating_sub(1) } else { col + 1 }, row)
+                } else {
+                    // Up or down.
+                    (col, if up { row.saturating_sub(1) } else { row + 1 })
+                };
+                N_BODY + eye.slot(col, row) * CHANNELS.len() + c
+            } else {
+                N_BODY + p * CHANNELS.len() + rng.below(CHANNELS.len())
+            }
+        }
         Some((p, c)) if p < px && rng.chance(0.7) => {
             if rng.chance(0.7) {
                 let q = if rng.chance(0.5) {
@@ -486,6 +517,17 @@ impl Genome {
     }
 
     fn new_type(&mut self, role: Role, count: u16, px: usize, rng: &mut Rng) -> NeuronType {
+        self.new_type_rows(role, count, px, 1, rng)
+    }
+
+    fn new_type_rows(
+        &mut self,
+        role: Role,
+        count: u16,
+        px: usize,
+        rows: usize,
+        rng: &mut Rng,
+    ) -> NeuronType {
         let id = self.next_id;
         self.next_id += 1;
         // Rough default layout: sensors on the left, motors on the right.
@@ -494,7 +536,7 @@ impl Genome {
         // receptive fields.
         let (x, y, spread) = match role {
             Role::Sensor(i) => {
-                let (x, y) = sensor_place(i as usize, px, rng);
+                let (x, y) = sensor_place(i as usize, px, rows, rng);
                 (x, y, 0.01)
             }
             Role::Sheet(_) => (0.03, 0.5, 0.0),
@@ -578,8 +620,14 @@ impl Genome {
 
     /// Return a mutated copy (asexual reproduction).
     pub fn mutated(&self, rng: &mut Rng, max_neurons: usize, px: usize) -> Genome {
+        self.mutated_rows(rng, max_neurons, px, 1)
+    }
+
+    /// [`Genome::mutated`] for an eye of `rows` rows: new single sensors
+    /// can read any pixel of it, not only the middle row.
+    pub fn mutated_rows(&self, rng: &mut Rng, max_neurons: usize, px: usize, rows: usize) -> Genome {
         let mut g = self.clone();
-        g.mutate(rng, max_neurons, px);
+        g.mutate_rows(rng, max_neurons, px, rows);
         g
     }
 
@@ -590,9 +638,10 @@ impl Genome {
         rng: &mut Rng,
         max_neurons: usize,
         px: usize,
+        rows: usize,
         mouths: bool,
     ) -> Genome {
-        let mut g = self.mutated(rng, max_neurons, px);
+        let mut g = self.mutated_rows(rng, max_neurons, px, rows);
         if mouths {
             if rng.chance(0.03) && g.mouths() == 0 && g.total_neurons() + 8 <= max_neurons {
                 g.add_mouth(rng);
@@ -636,6 +685,11 @@ impl Genome {
     }
 
     pub fn mutate(&mut self, rng: &mut Rng, max_neurons: usize, px: usize) {
+        self.mutate_rows(rng, max_neurons, px, 1)
+    }
+
+    pub fn mutate_rows(&mut self, rng: &mut Rng, max_neurons: usize, px: usize, rows: usize) {
+        let rows = rows.max(1);
         // The mutation rate itself evolves (log-normal step).
         self.mutation_rate = clamp(self.mutation_rate * (0.15 * rng.normal()).exp(), 0.01, 0.5);
         let s = self.mutation_rate;
@@ -754,8 +808,8 @@ impl Genome {
             // neighbouring pixel, sometimes another colour, rarely anywhere.
             if let Role::Sensor(i) = t.role {
                 if rng.chance(0.01) {
-                    let new = retarget(i as usize, px, rng);
-                    let (x, y) = sensor_place(new, px, rng);
+                    let new = retarget(i as usize, px, rows, rng);
+                    let (x, y) = sensor_place(new, px, rows, rng);
                     t.role = Role::Sensor(new as u16);
                     t.x = x;
                     t.y = y;
@@ -856,8 +910,8 @@ impl Genome {
         // --- Senses: a sensor for a random world value appears, or one is
         // lost. Useless ones cost energy, so selection removes them.
         if rng.chance(0.02) && self.total_neurons() < max_neurons {
-            let input = rng.below(n_inputs(px)) as u16;
-            let t = self.new_type(Role::Sensor(input), 1, px, rng);
+            let input = rng.below(n_inputs(px * rows)) as u16;
+            let t = self.new_type_rows(Role::Sensor(input), 1, px, rows, rng);
             let from = t.id;
             self.types.push(t);
             // Born with one outgoing rule so that it can matter at once.
@@ -955,6 +1009,39 @@ mod tests {
             }
         }
         assert!(saw_new_input, "sensors should explore new world values");
+    }
+
+    #[test]
+    fn single_sensors_reach_every_row_of_a_2d_eye() {
+        // Count single sensors on and off the middle row after many
+        // mutations, for a 1-row and a 5-row eye of 24 columns.
+        let count = |rows: usize| {
+            let mut rng = Rng::new(11);
+            let (mut on, mut off) = (0usize, 0usize);
+            for _ in 0..40 {
+                let mut g = Genome::random(&mut rng, 24);
+                for _ in 0..400 {
+                    g.mutate_rows(&mut rng, 200, 24, rows);
+                }
+                for t in &g.types {
+                    if let Role::Sensor(i) = t.role {
+                        if let Some((p, _)) = input_pixel(i as usize) {
+                            assert!(p < 24 * rows, "pixel {p} outside the eye");
+                            assert!((0.0..=1.0).contains(&t.x) && (0.0..=1.0).contains(&t.y));
+                            if p < 24 {
+                                on += 1;
+                            } else {
+                                off += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            (on, off)
+        };
+        assert_eq!(count(1).1, 0, "a 1D eye has only the middle row");
+        let (on, off) = count(5);
+        assert!(off > on, "most of a 5-row eye is off the middle row: {on} on, {off} off");
     }
 
     #[test]

@@ -614,6 +614,7 @@ impl World {
             &mut crng,
             self.cfg.max_neurons,
             self.cfg.retina_pixels,
+            self.cfg.retina_rows.max(1) | 1,
             self.cfg.bite_range > 0.0,
         );
         let (parent, generation, founder) = (a.id, a.generation + 1, a.founder);
@@ -962,6 +963,7 @@ impl World {
                     &mut crng,
                     cfg.max_neurons,
                     cfg.retina_pixels,
+                    cfg.retina_rows.max(1) | 1,
                     cfg.bite_range > 0.0,
                 );
                 let ang = crng.range(0.0, TAU);
