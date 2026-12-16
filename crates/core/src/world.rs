@@ -1546,7 +1546,9 @@ fn render_retina_scan(
                                     let (s0, s1) = (2.0 * ox - 1.0, 2.0 * oy - 1.0);
                                     let vw = cfg.photo_views;
                                     let z = 1.0 + 0.3 * vw * s0;
-                                    if s0 * s1 < 0.0 {
+                                    // Mirrored too, more often as views
+                                    // grow (half the items at 1).
+                                    if s0 * s1 < vw - 1.0 {
                                         pu = -pu;
                                     }
                                     pu = pu / z + 0.4 * vw * s1;

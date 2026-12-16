@@ -952,9 +952,20 @@ impl Dials {
             Dial::Alike => self.alike = v,
         }
     }
-    /// The dial auto level raises next: the first in `AUTO_ORDER` not at 1.
+    /// The dial auto level raises next. Dials already in play come first
+    /// (above 0 and below 1, in `AUTO_ORDER`), with photo likeness in play
+    /// as soon as photo is at 1: a world set up by hand on a path (e.g.
+    /// photo 1, likeness 0, the path that reached old level 25) is carried
+    /// on along it. Otherwise the first dial in `AUTO_ORDER` not at 1.
     pub fn frontier(&self) -> Option<Dial> {
-        Dial::AUTO_ORDER.into_iter().find(|&d| self.get(d) < 1.0 - 1e-4)
+        let open = |d: Dial| self.get(d) < 1.0 - 1e-4;
+        let in_play = |d: Dial| {
+            open(d) && (self.get(d) > 0.0 || (d == Dial::Alike && self.photo >= 1.0 - 1e-4))
+        };
+        Dial::AUTO_ORDER
+            .into_iter()
+            .find(|&d| in_play(d))
+            .or_else(|| Dial::AUTO_ORDER.into_iter().find(|&d| open(d)))
     }
     /// The dials' position as one number (steps of `DIAL_STEP`, summed):
     /// what `Config::level` holds with dials on.
@@ -1243,5 +1254,18 @@ mod dial_tests {
         let d = Dials { shape: 1.0, ..Dials::default() };
         assert!((d.leaned(0.1).motion - 0.1).abs() < 1e-6, "the frontier is in play");
         assert_eq!(d.leaned(-0.1).motion, 0.0);
+    }
+
+    #[test]
+    fn auto_carries_on_the_dials_in_play() {
+        // The photo path: shape 1, photo 1 → likeness next, not motion.
+        let d = Dials { shape: 1.0, photo: 1.0, ..Dials::default() };
+        assert_eq!(d.frontier(), Some(Dial::Alike));
+        // A dial half way is finished before a new one starts.
+        let d = Dials { shape: 1.0, camo: 0.3, ..Dials::default() };
+        assert_eq!(d.frontier(), Some(Dial::Camo));
+        // Nothing in play: the usual order.
+        assert_eq!(Dials { shape: 1.0, ..Dials::default() }.frontier(), Some(Dial::Motion));
+        assert_eq!(Dials::default().frontier(), Some(Dial::Shape));
     }
 }
