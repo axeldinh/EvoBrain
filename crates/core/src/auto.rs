@@ -14,6 +14,13 @@
 //! well below what it was, it steps back down, and waits twice as long
 //! before the next try (each failure doubles it again, up to ×8).
 //!
+//! With dials (`Config::dials`), a step up raises the next dial (see
+//! `Dials::frontier`) by an adaptive step: 0.1 to start, halved after each
+//! collapse (down to 0.025), and half as big again after two steps in a
+//! row that held (up to 0.25). Boosts (cheaper brains, more food) are kept
+//! across dial steps (`Config::boosts`), and so are values set by hand
+//! (`Config::pins`).
+//!
 //! Like a level change by hand, this only changes the world, never the
 //! agents, and it depends only on the world's state: the same seed or save
 //! file still gives the same history.
@@ -114,7 +121,19 @@ pub struct AutoLevel {
     pub boosts: u64,
     #[serde(default)]
     pub boosts_here: u32,
+    /// With dials: the size of the next step (0 = not set yet: `STEP_START`),
+    /// and steps in a row that held.
+    #[serde(default)]
+    pub step: f32,
+    #[serde(default)]
+    pub streak: u32,
 }
+
+/// Dial steps: first size, smallest (after collapses), biggest (after
+/// steps that held).
+pub const STEP_START: f32 = 0.1;
+pub const STEP_MIN: f32 = 0.025;
+pub const STEP_MAX: f32 = 0.25;
 
 /// Boosts allowed per level; each makes brains `BOOST_COST` times as
 /// expensive and food grow `BOOST_FOOD` times as fast (3 boosts: brains at
@@ -179,8 +198,20 @@ impl AutoLevel {
     /// Ticks needed at `level` before stepping up from it: longer after
     /// each failed try at the level above.
     pub fn needed_ticks(&self, cfg: &Config, level: u8) -> u64 {
-        let fails = self.fails_at(level.saturating_add(1)).min(3);
+        // With dials a failure halves the step instead; wait twice as long
+        // at most.
+        let cap = if cfg.dials.is_some() { 1 } else { 3 };
+        let fails = self.fails_at(level.saturating_add(1)).min(cap);
         cfg.auto_min_ticks << fails
+    }
+
+    /// The next dial step.
+    pub fn dial_step(&self) -> f32 {
+        if self.step <= 0.0 {
+            STEP_START
+        } else {
+            self.step
+        }
     }
 
     pub fn fails_at(&self, level: u8) -> u32 {
@@ -257,6 +288,10 @@ impl AutoLevel {
                     self.fails.resize(failed as usize + 1, 0);
                 }
                 self.fails[failed as usize] += 1;
+                if cfg.dials.is_some() {
+                    self.step = (self.dial_step() / 2.0).max(STEP_MIN);
+                    self.streak = 0;
+                }
                 self.trial = None;
                 self.steps_down += 1;
                 self.status = Status::Waiting;
@@ -269,6 +304,13 @@ impl AutoLevel {
                 return Action::Stay;
             }
             self.trial = None;
+            if cfg.dials.is_some() {
+                self.streak += 1;
+                if self.streak >= 2 {
+                    self.step = (self.dial_step() * 1.5).min(STEP_MAX);
+                    self.streak = 0;
+                }
+            }
         }
 
         let needed = self.needed_ticks(cfg, cfg.level);
@@ -311,7 +353,12 @@ impl AutoLevel {
                 self.status = Status::NotSelective;
                 return Action::Stay;
             }
-            if self.boosts_here >= MAX_BOOSTS {
+            let used = if cfg.dials.is_some() {
+                cfg.boosts
+            } else {
+                self.boosts_here
+            };
+            if used >= MAX_BOOSTS {
                 self.status = Status::NoBoostLeft;
                 return Action::Stay;
             }
@@ -364,6 +411,16 @@ impl AutoLevel {
         self.samples.clear();
     }
 
+    /// " · next: likeness +0.10" with dials, else "".
+    fn next_step(&self, cfg: &Config) -> String {
+        let Some(d) = cfg.dials else { return String::new() };
+        match d.frontier() {
+            Some(crate::config::Dial::Photo) if d.photo <= 0.0 => " · next: photo to 1".into(),
+            Some(f) => format!(" · next: {} +{:.3}", f.name(), self.dial_step()),
+            None => String::new(),
+        }
+    }
+
     /// One line for the app.
     pub fn describe(&self, cfg: &Config) -> String {
         let sel = |s: Option<f32>| s.map(|x| format!("×{x:.1}")).unwrap_or("–".into());
@@ -371,16 +428,17 @@ impl AutoLevel {
             Status::Off => "Off: the level only changes by hand".into(),
             Status::Settled => format!("Settled at {}", sel(self.selectivity)),
             Status::NoBoostLeft => format!(
-                "Stuck at {} below ×{:.1}: all {MAX_BOOSTS} boosts used here",
+                "Stuck at {} below ×{:.1}: all {MAX_BOOSTS} boosts used",
                 sel(self.selectivity),
                 cfg.auto_min_selectivity
             ),
             Status::Waiting => {
                 let needed = self.needed_ticks(cfg, cfg.level);
                 format!(
-                    "Settling in: {:.0}% of {}k ticks",
+                    "Settling in: {:.0}% of {}k ticks{}",
                     self.progress * 100.0,
-                    needed / 1000
+                    needed / 1000,
+                    self.next_step(cfg)
                 )
             }
             Status::Reseeding => "Waiting: the population still needs newcomers".into(),
@@ -395,9 +453,10 @@ impl AutoLevel {
             }
             Status::Trial => match cfg.dials {
                 Some(d) => format!(
-                    "Trying {}: back if it collapses ({:.0}%)",
+                    "Trying {}: back if it collapses ({:.0}%) · next step {:.3}",
                     d.describe(),
-                    self.progress * 100.0
+                    self.progress * 100.0,
+                    self.dial_step()
                 ),
                 None => format!(
                     "Trying level {}: back down if it collapses ({:.0}%)",
@@ -505,6 +564,65 @@ mod tests {
         a.changed_to(4, t);
         assert_eq!(a.boosts_here, 0);
         assert_eq!(c.neuron_cost, Config::at_level(4).neuron_cost);
+    }
+
+    #[test]
+    fn dial_steps_halve_on_collapse_and_grow_when_they_hold() {
+        use crate::config::Dials;
+        let mut a = AutoLevel::default();
+        let mut c = Config::with_dials(Dials { shape: 0.5, ..Dials::default() });
+        c.auto_level = true;
+        c.auto_min_ticks = 50_000;
+        let (mut t, mut r) = (0, 0);
+        assert_eq!(a.dial_step(), STEP_START);
+        // Up, then a collapse: the step halves.
+        assert_eq!(feed(&mut a, &c, &mut t, 25, 150, 4, &mut r).len(), 1);
+        let up = c.dials.unwrap().step_up(a.dial_step());
+        assert!((up.shape - 0.6).abs() < 1e-6);
+        c.set_dials(up);
+        a.changed_to(c.level, t);
+        r += 5;
+        assert_eq!(feed(&mut a, &c, &mut t, 1, 40, 1, &mut r).len(), 1);
+        assert!((a.dial_step() - 0.05).abs() < 1e-6);
+        // Two steps that hold: ×1.5.
+        c.set_dials(Dials { shape: 0.5, ..Dials::default() });
+        a.changed_to(c.level, t);
+        for _ in 0..2 {
+            let mut n = Vec::new();
+            for _ in 0..80 {
+                n = feed(&mut a, &c, &mut t, 1, 150, 4, &mut r);
+                if !n.is_empty() {
+                    break;
+                }
+            }
+            assert_eq!(n.len(), 1, "{:?}", a.status);
+            c.set_dials(c.dials.unwrap().step_up(a.dial_step()));
+            a.changed_to(c.level, t);
+            feed(&mut a, &c, &mut t, (TRIAL_TICKS / PERIOD) as usize + 1, 150, 4, &mut r);
+        }
+        assert!((a.dial_step() - 0.075).abs() < 1e-6, "{}", a.dial_step());
+        // Photo jumps straight to 1.
+        let d = Dials { shape: 1.0, ..Dials::default() }.step_up(0.1);
+        assert_eq!((d.photo, d.alike), (1.0, 0.0));
+        assert_eq!(d.frontier(), Some(crate::config::Dial::Alike));
+    }
+
+    #[test]
+    fn boosts_and_hand_set_values_survive_dial_steps() {
+        use crate::config::Dials;
+        let mut c = Config::with_dials(Dials { shape: 0.5, ..Dials::default() });
+        let before = c.clone();
+        c.poison_energy = -90.0;
+        c.record_pins(&before);
+        c.boosts = 2;
+        let plain = Config::with_dials(Dials { shape: 0.6, ..Dials::default() });
+        c.set_dials(Dials { shape: 0.6, ..Dials::default() });
+        assert_eq!(c.poison_energy, -90.0);
+        assert!((c.neuron_cost / plain.neuron_cost - 0.5625).abs() < 1e-4);
+        assert!(c.describe_pins().contains("poison energy -90"));
+        c.clear_pins();
+        assert_eq!(c.poison_energy, plain.poison_energy);
+        assert_eq!(c.neuron_cost, plain.neuron_cost);
     }
 
     #[test]

@@ -1003,6 +1003,13 @@ impl World {
         );
         let level = match action {
             crate::auto::Action::Stay => return,
+            crate::auto::Action::Boost if self.cfg.dials.is_some() => {
+                // Kept across dial steps.
+                self.cfg.boosts += 1;
+                self.cfg.apply_dials();
+                self.auto.boosted(self.tick);
+                return;
+            }
             crate::auto::Action::Boost => {
                 crate::auto::boost(&mut self.cfg);
                 self.auto.boosted(self.tick);
@@ -1015,11 +1022,7 @@ impl World {
                     let next = match action {
                         crate::auto::Action::Up(_) => {
                             self.dials_before = Some(d);
-                            let mut n = d;
-                            if let Some(f) = d.frontier() {
-                                n.set(f, d.get(f) + crate::config::DIAL_STEP);
-                            }
-                            n
+                            d.step_up(self.auto.dial_step())
                         }
                         _ => self.dials_before.take().unwrap_or(d),
                     };
@@ -1052,6 +1055,8 @@ impl World {
         w.auto_progress = self.auto.progress;
         w.auto_boost = self.cfg.auto_boost;
         w.auto_boosts = self.auto.boosts;
+        w.auto_step = if self.cfg.dials.is_some() { self.auto.dial_step() } else { 0.0 };
+        w.boosts_kept = self.cfg.boosts;
         w
     }
 

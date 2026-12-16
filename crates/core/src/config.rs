@@ -117,6 +117,15 @@ pub struct Config {
     /// plain background); dials fade it in with camouflage.
     #[serde(default = "one_f32")]
     pub panorama_mix: f32,
+    /// Values set by hand that the dials would otherwise reset (poison,
+    /// food, brain costs…): kept across every dial move, by name (see
+    /// [`PINNABLE`]). Empty without dials.
+    #[serde(default)]
+    pub pins: Vec<(String, f32)>,
+    /// Auto boosts in force with dials (each: brains 25% cheaper, food
+    /// +25%), kept across dial moves; at most `auto::MAX_BOOSTS`.
+    #[serde(default)]
+    pub boosts: u32,
     /// The retina's motion cells (see `motion`) work. Off: they stay
     /// silent (a control: does a lineage use them?).
     #[serde(default = "yes")]
@@ -242,6 +251,8 @@ impl Default for Config {
             panorama: None,
             camo: [false; 2],
             dials: None,
+            pins: Vec::new(),
+            boosts: 0,
             dial_spread: 0.0,
             photo_views: 0.0,
             panorama_mix: 1.0,
@@ -903,17 +914,18 @@ impl Dial {
         Dial::Bites,
         Dial::Alike,
     ];
-    /// The order auto level raises them in: shape first (it builds the
-    /// pattern readers everything else needs), then motion, bites and
-    /// camouflage (towards seeing and outlining what moves together), and
-    /// photos last.
+    /// The order auto level raises them in, the path that has worked
+    /// (run notes, Dec 2026): shape first (it builds the pattern readers),
+    /// then photos (auto jumps photo straight to 1: the cat brighter and the
+    /// cup darker carry the lineage over), then photo likeness in small
+    /// steps (old level 25 reached), then motion, bites and camouflage.
     pub const AUTO_ORDER: [Dial; 6] = [
         Dial::Shape,
+        Dial::Photo,
+        Dial::Alike,
         Dial::Motion,
         Dial::Bites,
         Dial::Camo,
-        Dial::Photo,
-        Dial::Alike,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -966,6 +978,18 @@ impl Dials {
             .into_iter()
             .find(|&d| in_play(d))
             .or_else(|| Dial::AUTO_ORDER.into_iter().find(|&d| open(d)))
+    }
+    /// One auto-level step up by `step` on the frontier dial. Photo jumps
+    /// straight to 1 (with likeness at 0 the photos carry their own easy
+    /// cue); blending photos in slowly let the pattern hide the photo.
+    pub fn step_up(&self, step: f32) -> Dials {
+        let mut n = *self;
+        match self.frontier() {
+            Some(Dial::Photo) if self.photo <= 0.0 => n.photo = 1.0,
+            Some(f) => n.set(f, self.get(f) + step),
+            None => {}
+        }
+        n
     }
     /// The dials' position as one number (steps of `DIAL_STEP`, summed):
     /// what `Config::level` holds with dials on.
@@ -1195,6 +1219,53 @@ impl Config {
             self.contact_share = 1.0 - d.bites;
             self.bite_cost = 0.5 * d.bites * d.bites;
         }
+        // Hand-set values win over the dials, then boosts on top.
+        for (k, v) in self.pins.clone() {
+            if let Some(&(_, _, set)) = PINNABLE.iter().find(|p| p.0 == k) {
+                set(self, v);
+            }
+        }
+        let b = self.boosts.min(crate::auto::MAX_BOOSTS) as i32;
+        if b > 0 {
+            let cost = crate::auto::BOOST_COST.powi(b);
+            self.neuron_cost *= cost;
+            self.synapse_cost *= cost;
+            self.spike_cost *= cost;
+            self.food_regrowth *= crate::auto::BOOST_FOOD.powi(b);
+        }
+    }
+
+    /// With dials on: remember as hand-set every pinnable value that differs
+    /// from `before` (a settings change just made), so dial moves keep it.
+    pub fn record_pins(&mut self, before: &Config) {
+        if self.dials.is_none() {
+            return;
+        }
+        for &(k, get, _) in PINNABLE.iter() {
+            let v = get(self);
+            if (v - get(before)).abs() > 1e-6 {
+                match self.pins.iter_mut().find(|p| p.0 == k) {
+                    Some(p) => p.1 = v,
+                    None => self.pins.push((k.to_string(), v)),
+                }
+            }
+        }
+    }
+
+    /// Forget the hand-set values: the dials decide again.
+    pub fn clear_pins(&mut self) {
+        self.pins.clear();
+        self.boosts = 0;
+        self.apply_dials();
+    }
+
+    /// One line for the hand-set values, e.g. "poison −80 · food 0.6".
+    pub fn describe_pins(&self) -> String {
+        self.pins
+            .iter()
+            .map(|(k, v)| format!("{} {}", k.replace('_', " "), fmt_num(*v)))
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
 
     /// The dials an item sees (with its lean across the map), if dials are on.
@@ -1238,7 +1309,7 @@ mod dial_tests {
         assert_eq!(c.poison_energy, -45.0);
         assert_eq!(c.level, 20 + 10 + 15 + 5 + 20);
         let d = c.dials.unwrap();
-        assert_eq!(d.frontier(), Some(Dial::Motion));
+        assert_eq!(d.frontier(), Some(Dial::Photo), "photo is in play (0.5)");
         // An old level turns dials off.
         let mut c = c;
         c.apply_level(5);
@@ -1252,8 +1323,8 @@ mod dial_tests {
         assert!((hard.shape - 0.7).abs() < 1e-6);
         assert_eq!(hard.motion, 0.0, "motion is not in play (shape is the frontier)");
         let d = Dials { shape: 1.0, ..Dials::default() };
-        assert!((d.leaned(0.1).motion - 0.1).abs() < 1e-6, "the frontier is in play");
-        assert_eq!(d.leaned(-0.1).motion, 0.0);
+        assert!((d.leaned(0.1).photo - 0.1).abs() < 1e-6, "the frontier is in play");
+        assert_eq!(d.leaned(-0.1).photo, 0.0);
     }
 
     #[test]
@@ -1265,7 +1336,36 @@ mod dial_tests {
         let d = Dials { shape: 1.0, camo: 0.3, ..Dials::default() };
         assert_eq!(d.frontier(), Some(Dial::Camo));
         // Nothing in play: the usual order.
-        assert_eq!(Dials { shape: 1.0, ..Dials::default() }.frontier(), Some(Dial::Motion));
+        assert_eq!(Dials { shape: 1.0, ..Dials::default() }.frontier(), Some(Dial::Photo));
+        let all_photo = Dials { shape: 1.0, photo: 1.0, alike: 1.0, ..Dials::default() };
+        assert_eq!(all_photo.frontier(), Some(Dial::Motion));
         assert_eq!(Dials::default().frontier(), Some(Dial::Shape));
     }
 }
+
+
+fn fmt_num(v: f32) -> String {
+    if v.abs() >= 10.0 || v.fract() == 0.0 {
+        format!("{v:.0}")
+    } else if v.abs() >= 0.1 {
+        format!("{v:.2}")
+    } else {
+        format!("{v:.4}")
+    }
+}
+
+/// Settings the dials set that a hand-set value may override (and keep):
+/// name, get, set.
+#[allow(clippy::type_complexity)]
+pub const PINNABLE: [(&str, fn(&Config) -> f32, fn(&mut Config, f32)); 10] = [
+    ("poison_energy", |c| c.poison_energy, |c, v| c.poison_energy = v),
+    ("food_regrowth", |c| c.food_regrowth, |c, v| c.food_regrowth = v),
+    ("food_energy", |c| c.food_energy, |c, v| c.food_energy = v),
+    ("neuron_cost", |c| c.neuron_cost, |c, v| c.neuron_cost = v),
+    ("synapse_cost", |c| c.synapse_cost, |c, v| c.synapse_cost = v),
+    ("spike_cost", |c| c.spike_cost, |c, v| c.spike_cost = v),
+    ("move_cost", |c| c.move_cost, |c, v| c.move_cost = v),
+    ("food_speed", |c| c.food_speed, |c, v| c.food_speed = v),
+    ("item_radius", |c| c.item_radius, |c, v| c.item_radius = v),
+    ("bite_cost", |c| c.bite_cost, |c, v| c.bite_cost = v),
+];

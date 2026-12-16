@@ -749,6 +749,7 @@ fn charts(tab: Tab) -> Vec<Chart> {
                 vec![
                     s("up", GREEN, |w| Some(w.auto_steps_up as f32)),
                     s("back down", RED, |w| Some(w.auto_steps_down as f32)),
+                    dashed("dial step ×100", DIM, |w| w.dials_on.then_some(w.auto_step * 100.0)),
                 ],
             ),
             chart(
@@ -1469,6 +1470,7 @@ impl App {
         };
         let mut done = 0u32;
         let level_before = self.world.cfg.level;
+        let dials_before = self.world.cfg.dials;
         let boosts_before = self.world.auto.boosts;
         loop {
             if steps != 0 && done >= steps {
@@ -1494,7 +1496,22 @@ impl App {
         }
         // The auto level moved: new worlds follow, and say so.
         let level = self.world.cfg.level;
-        if level != level_before {
+        if let (Some(d), Some(d0)) = (self.world.cfg.dials, dials_before) {
+            if d != d0 {
+                // New worlds follow the dials (keeping their own eye, size…).
+                let c = &self.world.cfg;
+                self.next.pins = c.pins.clone();
+                self.next.boosts = c.boosts;
+                self.next.set_dials(d);
+                self.save_settings();
+                let how = if d.position() >= d0.position() {
+                    "settled, up to"
+                } else {
+                    "collapse, back to"
+                };
+                self.toast(&format!("Auto level: {how} {}", d.describe()));
+            }
+        } else if level != level_before {
             self.next.apply_level(level);
             self.save_settings();
             let (name, _) = level_info(level);
@@ -1506,7 +1523,15 @@ impl App {
             self.toast(&format!("Auto level: {how} level {level} · {name}"));
         }
         // An auto boost: the settings page shows the new values.
-        if self.world.auto.boosts != boosts_before && level == level_before {
+        if self.world.auto.boosts != boosts_before && self.world.cfg.dials.is_some() {
+            self.next.boosts = self.world.cfg.boosts;
+            self.next.apply_dials();
+            self.save_settings();
+            self.toast(&format!(
+                "Auto boost {} of {MAX_BOOSTS}: brains 25% cheaper, food +25% (kept across dial steps)",
+                self.world.cfg.boosts
+            ));
+        } else if self.world.auto.boosts != boosts_before && level == level_before {
             let c = &self.world.cfg;
             self.next.neuron_cost = c.neuron_cost;
             self.next.synapse_cost = c.synapse_cost;
@@ -2995,10 +3020,15 @@ fn nudge(app: &mut App, f: &Field, dir: f32) {
     let v = ((v / f.step).round() * f.step).clamp(f.min, f.max);
     (f.set)(&mut app.next, v);
     if f.live {
-        let (d0, s0) = (app.world.cfg.dials, app.world.cfg.dial_spread);
+        let before = app.world.cfg.clone();
         (f.set)(&mut app.world.cfg, v);
-        if app.world.cfg.dials != d0 || app.world.cfg.dial_spread != s0 {
+        if app.world.cfg.dials != before.dials || app.world.cfg.dial_spread != before.dial_spread {
             app.world.dials_changed();
+        } else {
+            // A value the dials set, changed by hand: keep it across dial
+            // moves (see `Config::pins`).
+            app.world.cfg.record_pins(&before);
+            app.next.pins = app.world.cfg.pins.clone();
         }
         // Keep the linked limits (min/max agents) in step too.
         app.world.cfg.max_population = app.next.max_population;
@@ -3240,7 +3270,7 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
         app.toast(if on {
             "Auto level off: the level changes only by hand"
         } else {
-            "Auto level on: it goes up once the population settles"
+            "Auto level on: it raises the next dial once the population settles"
         });
     }
     y += u * 3.0 + gap * 0.6;
@@ -3265,6 +3295,57 @@ fn draw_settings(app: &mut App, r: Rect, u: f32) {
         } else {
             "Auto boost on: helps brains when they are stuck"
         });
+    }
+    y += u * 3.0 + gap * 0.6;
+    // Values set by hand that dial moves keep (tap to give them back to
+    // the dials).
+    if app.world.cfg.dials.is_some() && (!app.world.cfg.pins.is_empty() || app.world.cfg.boosts > 0) {
+        let mut line = app.world.cfg.describe_pins();
+        if app.world.cfg.boosts > 0 {
+            if !line.is_empty() {
+                line.push_str(" · ");
+            }
+            line.push_str(&format!("{} boost(s)", app.world.cfg.boosts));
+        }
+        if toggle_card(
+            Rect::new(x0, y, w, u * 3.0),
+            "Kept across dial moves",
+            &format!("{line} · tap to hand them back to the dials"),
+            true,
+            u,
+            &mut taken,
+        ) {
+            app.world.cfg.clear_pins();
+            app.next.pins.clear();
+            app.next.boosts = 0;
+            app.next.apply_dials();
+            app.world.dials_changed();
+            app.save_settings();
+            app.toast("Hand-set values and boosts cleared: the dials decide again");
+        }
+        y += u * 3.0 + gap * 0.6;
+    }
+    // The recipe that has worked so far, in one tap (for the next world).
+    if toggle_card(
+        Rect::new(x0, y, w, u * 3.0),
+        "Camera path (for a new world)",
+        "Eye 24×5, shape 1, photos 1, likeness 0, auto level and boost on: then tap New world",
+        false,
+        u,
+        &mut taken,
+    ) {
+        use evobrain_core::config::Dials;
+        app.next.retina_pixels = 24;
+        app.next.retina_rows = 5;
+        app.next.pins.clear();
+        app.next.boosts = 0;
+        app.next.dial_spread = 0.0;
+        app.next.photo_views = 0.0;
+        app.next.set_dials(Dials { shape: 1.0, photo: 1.0, ..Dials::default() });
+        app.next.auto_level = true;
+        app.next.auto_boost = true;
+        app.save_settings();
+        app.toast("Camera path set for the next world: tap New world to start it");
     }
     y += u * 3.0 + gap * 1.2;
 
