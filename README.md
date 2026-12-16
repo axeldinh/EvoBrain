@@ -167,9 +167,29 @@ ground when they are ready, and the easy side keeps feeding them while
 they do. Stats (Eyes page): accuracy on items born on the easy and hard
 half, and the share of meals eaten on the hard half.
 
-**Auto level** with dials raises the next dial in the order shape →
-motion → bites → camouflage → photo by 0.05 when the population has
-settled, and steps back on a collapse (as below).
+**Auto level with dials.** When the population has settled (no
+newcomers, steady size, selectivity above the bar and no longer rising),
+auto level raises the next dial and watches for a collapse; if one comes,
+it goes back.
+- **Which dial:** a dial you already started (above 0, below 1) is
+  finished first, and photo likeness counts as started once photo is at 1.
+  Otherwise the order is the path that has worked: shape → photo → photo
+  likeness → motion → bites → camouflage.
+- **Photo** jumps straight to 1. With likeness at 0, the photos carry their
+  own easy cue: the cat is brighter, the cup darker. Blending photos in
+  slowly let the pattern hide the photo.
+- **Step size adapts:** 0.1 to start, halved after each collapse (down to
+  0.025), and ×1.5 after two steps in a row that held (up to 0.25). The
+  Auto level chart shows it.
+- **Auto boost** (cheaper brains, more food when stuck below the bar) is
+  kept across dial steps, up to 3 in all.
+- **Values you set by hand** that the dials would otherwise reset (poison,
+  food, brain costs, item size…) are kept across every dial move, by
+  auto level or by you. Settings › Kept across dial moves lists them; tap
+  it to hand them back to the dials.
+- **Camera path** (Settings): one tap sets up the next world the way that
+  reached same-grey cat vs cup: eye 24×5, shape 1, photo 1, likeness 0,
+  auto level and boost on. Then tap New world.
 
 ### Old numbered levels (presets)
 The old levels are still there (Settings › Old numbered levels; CLI

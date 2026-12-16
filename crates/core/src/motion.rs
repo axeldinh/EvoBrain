@@ -75,8 +75,14 @@ mod tests {
     fn still_is_silent_moving_fires_and_turning_is_undone() {
         let mut m = MotionEye::default();
         let mut s = vec![0.0; N_SENSES];
-        let row: Vec<f32> = (0..12).map(|p| if p % 3 == 0 { 0.9 } else { 0.2 }).collect();
-        let total = |s: &[f32]| (0..12).map(|p| s[motion_input(p, 0)] + s[motion_input(p, 1)]).sum::<f32>();
+        let row: Vec<f32> = (0..12)
+            .map(|p| if p % 3 == 0 { 0.9 } else { 0.2 })
+            .collect();
+        let total = |s: &[f32]| {
+            (0..12)
+                .map(|p| s[motion_input(p, 0)] + s[motion_input(p, 1)])
+                .sum::<f32>()
+        };
         m.update(&row, |p| p as f32, &mut s);
         assert_eq!(total(&s), 0.0, "first tick: nothing to compare");
         m.update(&row, |p| p as f32, &mut s);
