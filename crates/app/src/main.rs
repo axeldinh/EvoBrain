@@ -1536,6 +1536,9 @@ impl App {
         let dials_before = self.world.cfg.dials;
         let boosts_before = self.world.auto.boosts;
         let rollbacks_before = self.world.auto.rollbacks;
+        // The followed agent's whole eye is drawn for the viewer; the
+        // others draw only what their brains read (see `World::full_eye`).
+        self.world.full_eye = self.selected;
         loop {
             if steps != 0 && done >= steps {
                 break;

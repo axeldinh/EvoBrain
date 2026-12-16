@@ -486,6 +486,15 @@ its pixels keep their inputs at any number of rows, so rows can be
 switched on, raised or switched off under a living population (app:
 Settings › Eye rows; CLI: `--set retina_rows=3`). Sensor sheets have a
 `rows` gene (centred on the middle row; only rows the eye has count).
+
+**Only what is read is drawn.** Off the middle row, an agent's eye draws
+only the pixels its brain reads (its sensor neurons, sheets included); the
+rest show the plain background. The middle row is always drawn (motion
+cells, mouths), and so is the whole eye of the agent the app follows. The
+brain reads nothing else, so the history is exactly the same, bit for bit,
+and a 24×5 eye runs about 1.7× as fast. The "what there is to see" stat
+(`retina_contrast`) counts the drawn pixels only, so with rows it reads a
+little higher than before.
 ## Photos
 
 Items can show real photos and the background can be a 360° panorama

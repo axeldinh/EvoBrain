@@ -291,6 +291,10 @@ pub struct Agent {
     /// (food index, distance) of the item filling most of it, if any.
     #[serde(skip)]
     pub seen: Vec<Option<(u32, f32)>>,
+    /// Per eye pixel: does the brain read it (scratch for `sense`; with a
+    /// 2D eye only these and the middle row are drawn).
+    #[serde(skip)]
+    pub eye_need: Vec<bool>,
     /// Ticks until the mouth can bite again.
     #[serde(default)]
     pub bite_wait: u8,
@@ -342,6 +346,10 @@ pub struct World {
     /// collapses (not saved in the world file: see `auto`).
     #[serde(skip)]
     pub checkpoint: Option<Vec<Agent>>,
+    /// An agent whose whole eye is drawn every tick (the app's viewer).
+    /// Others draw, off the middle row, only the pixels their brain reads.
+    #[serde(skip)]
+    pub full_eye: Option<u64>,
 }
 
 /// Uniform grid over item positions, rebuilt each tick.
@@ -449,6 +457,7 @@ impl World {
             auto: Default::default(),
             dials_before: None,
             checkpoint: None,
+            full_eye: None,
         }
     }
 
@@ -471,6 +480,7 @@ impl World {
             auto: Default::default(),
             dials_before: None,
             checkpoint: None,
+            full_eye: None,
         };
         w.fit_rocks();
         for _ in 0..w.cfg.initial_population {
@@ -667,6 +677,7 @@ impl World {
             eye_checked: 0,
             eye_drawn: 0,
             seen: Vec::new(),
+            eye_need: Vec::new(),
             bite_wait: 0,
             last_bite: None,
         });
@@ -719,8 +730,9 @@ impl World {
             food_grid: &grid,
             rock_grid: &rock_grid,
         };
+        let full_eye = self.full_eye;
         let think = |a: &mut Agent| {
-            sense(a, &scene, &cfg);
+            sense(a, &scene, &cfg, full_eye == Some(a.id));
             let reward = a.pending_reward;
             a.pending_reward = 0.0;
             let m = a.brain.step(
@@ -1126,7 +1138,12 @@ const SUB_RAYS: usize = 4;
 const MAX_RAYS: usize = 256;
 
 /// Fill `a.last_sensors`: hunger, two taste pulses, then the retina.
-fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
+///
+/// With a 2D eye, only the middle row (motion cells, mouths) and the pixels
+/// the brain reads are drawn, unless `full`; the others show the plain
+/// background. The brain reads only its sensor neurons' inputs, so what it
+/// sees, and the whole history, is the same either way.
+fn sense(a: &mut Agent, scene: &Scene, cfg: &Config, full: bool) {
     let eye = Eye::new(cfg.retina_pixels.min(MAX_RAYS / SUB_RAYS), cfg.retina_rows);
     // The vector keeps room for the biggest eye; it is cleared only when
     // the eye changes (the renderer overwrites every pixel it has).
@@ -1144,6 +1161,20 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
     s[0] = (1.0 - a.energy / cfg.max_energy).clamp(0.0, 1.0);
     s[1] = a.taste[0];
     s[2] = a.taste[1];
+    let need = if full || eye.rows <= 1 {
+        None
+    } else {
+        a.eye_need.clear();
+        a.eye_need.resize(eye.pixels(), false);
+        for &(_, input) in &a.brain.sensor_neurons {
+            if let Some((p, _)) = crate::genome::input_pixel(input as usize) {
+                if let Some(n) = a.eye_need.get_mut(p) {
+                    *n = true;
+                }
+            }
+        }
+        Some(&a.eye_need[..])
+    };
     let (checked, drawn) = render_retina(
         a.x,
         a.y,
@@ -1153,6 +1184,7 @@ fn sense(a: &mut Agent, scene: &Scene, cfg: &Config) {
         eye,
         &mut s[N_BODY..retina_end],
         &mut a.seen,
+        need,
     );
     a.eye_checked += checked as u64;
     a.eye_drawn += drawn as u64;
@@ -1376,8 +1408,9 @@ fn render_retina(
     eye: Eye,
     out: &mut [f32],
     seen: &mut Vec<Option<(u32, f32)>>,
+    need: Option<&[bool]>,
 ) -> (u32, u32) {
-    render_retina_scan(x, y, heading, scene, cfg, eye, out, seen, false)
+    render_retina_scan(x, y, heading, scene, cfg, eye, out, seen, false, need)
 }
 
 /// [`render_retina`]; `scan_all` = check every item in range, without the
@@ -1393,6 +1426,7 @@ fn render_retina_scan(
     out: &mut [f32],
     seen: &mut Vec<Option<(u32, f32)>>,
     scan_all: bool,
+    need: Option<&[bool]>,
 ) -> (u32, u32) {
     let px = eye.cols.min(MAX_RAYS / SUB_RAYS);
     let n = px * SUB_RAYS;
@@ -1554,6 +1588,16 @@ fn render_retina_scan(
     for row in 0..eye.rows {
         let phi = (eye.mid() as f32 - row as f32) * pix_angle;
         for p in 0..px {
+            // Off the middle row, a pixel nobody reads shows the background.
+            if row != eye.mid() {
+                if let Some(need) = need {
+                    if !need.get(eye.slot(p, row)).copied().unwrap_or(true) {
+                        let slot = eye.slot(p, row);
+                        out[slot * 3..slot * 3 + 3].copy_from_slice(&bg);
+                        continue;
+                    }
+                }
+            }
             let mut sum = [0.0f32; 3];
             for k in p * SUB_RAYS..(p + 1) * SUB_RAYS {
                 // Background: plain, or the panorama in this direction (one
@@ -1735,6 +1779,7 @@ mod tests {
                         &mut a,
                         &mut Vec::new(),
                         false,
+                        None,
                     );
                     let (cb, db) = render_retina_scan(
                         x,
@@ -1746,6 +1791,7 @@ mod tests {
                         &mut b,
                         &mut Vec::new(),
                         true,
+                        None,
                     );
                     assert_eq!(a, b, "level {level}, half {half}");
                     assert!(ca <= cb && da <= db);
@@ -1857,6 +1903,7 @@ mod tests {
             eye_checked: 0,
             eye_drawn: 0,
             seen: Vec::new(),
+            eye_need: Vec::new(),
             bite_wait: 0,
             last_bite: None,
         }
@@ -1884,7 +1931,7 @@ mod tests {
             food_grid: &fg,
             rock_grid: &rg,
         };
-        sense(&mut agent, &scene, cfg);
+        sense(&mut agent, &scene, cfg, true);
         // Body and retina only (the motion cells have their own tests).
         let mut s = agent.last_sensors;
         s.truncate(crate::genome::n_inputs(cfg.eye().pixels()));
@@ -2177,7 +2224,7 @@ mod tests {
             rock_grid: &rg,
         };
         let mut a = test_agent(&cfg);
-        sense(&mut a, &scene, &cfg);
+        sense(&mut a, &scene, &cfg, true);
         let object: Vec<bool> = a.seen.iter().map(|s| s.is_some()).collect();
         let n = object.iter().filter(|o| **o).count();
         assert!(
@@ -2369,6 +2416,64 @@ mod tests {
                 eprintln!("eye {px}x{rows} dist {d}: max pixel diff {max:.3}, pixels differing by >2 noise sd: {big}");
             }
         }
+    }
+
+    #[test]
+    fn a_2d_eye_draws_what_the_brain_reads_the_same() {
+        use crate::config::Dials;
+        let mut cfg = Config::with_dials(Dials {
+            shape: 1.0,
+            photo: 1.0,
+            alike: 0.5,
+            motion: 0.5,
+            camo: 0.5,
+            ..Dials::default()
+        });
+        cfg.retina_pixels = 24;
+        cfg.retina_rows = 5;
+        cfg.initial_population = 30;
+        let mut w = World::new(cfg, 9);
+        for _ in 0..300 {
+            w.step();
+        }
+        let cfg = w.cfg.clone();
+        let cell = cfg.eye_range;
+        let food_pos: Vec<(f32, f32)> =
+            w.food.iter().map(|f| seen_pos(&cfg, f, w.tick)).collect();
+        let grid = FoodGrid::build(food_pos.iter().copied(), cfg.width, cfg.height, cell);
+        let rock_grid = FoodGrid::build(
+            w.rocks.iter().map(|r| (r.x, r.y)),
+            cfg.width,
+            cfg.height,
+            cell,
+        );
+        let scene = Scene {
+            food_pos: &food_pos,
+            food: &w.food,
+            rocks: &w.rocks,
+            food_grid: &grid,
+            rock_grid: &rock_grid,
+        };
+        let eye = cfg.eye();
+        let mut skipped = 0;
+        for a in &w.agents {
+            let (mut full, mut part) = (a.clone(), a.clone());
+            sense(&mut full, &scene, &cfg, true);
+            sense(&mut part, &scene, &cfg, false);
+            for &(_, input) in &a.brain.sensor_neurons {
+                let i = input as usize;
+                assert_eq!(full.last_sensors.get(i), part.last_sensors.get(i), "input {i}");
+            }
+            // The middle row (motion cells, mouths) is always drawn.
+            for p in 0..eye.cols {
+                let i = N_BODY + eye.slot(p, eye.mid()) * 3;
+                assert_eq!(full.last_sensors[i], part.last_sensors[i]);
+            }
+            assert_eq!(full.last_sensors[N_BODY + eye.pixels() * 3..], part.last_sensors[N_BODY + eye.pixels() * 3..]);
+            assert_eq!(full.seen, part.seen);
+            skipped += part.eye_need.iter().filter(|n| !**n).count();
+        }
+        assert!(skipped > 0, "some pixels off the middle row are not read");
     }
 
     #[test]
