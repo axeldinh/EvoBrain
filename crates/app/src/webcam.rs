@@ -30,6 +30,26 @@ pub struct CamFrame {
     pub luma: Vec<u8>,
     /// Counts frames, so a new one can be told from the last.
     pub seq: u64,
+    /// When it was shot, seconds, on the gyroscope's clock where there is
+    /// one (Android: since boot), else since the app started.
+    pub t: f64,
+}
+
+/// Now, on the clock frames and gyroscope samples are stamped with.
+pub fn clock_now() -> f64 {
+    #[cfg(target_os = "android")]
+    {
+        crate::android_gyro::boot_time()
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        use std::sync::OnceLock;
+        static START: OnceLock<std::time::Instant> = OnceLock::new();
+        START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_secs_f64()
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -45,6 +65,22 @@ pub(crate) struct Shared {
     pub(crate) frame: Option<CamFrame>,
     /// Frames per second delivered by the camera.
     pub(crate) fps: f32,
+    /// Gyroscope readings not yet taken: time (see `CamFrame::t`) and turn
+    /// rates (rad/s, the phone's x, y, z axes).
+    pub(crate) gyro: Vec<(f64, [f32; 3])>,
+}
+
+/// Keep at most this many untaken gyroscope readings.
+pub(crate) const MAX_GYRO: usize = 4000;
+
+/// Add a gyroscope reading (dropping the oldest when nobody takes them).
+pub(crate) fn push_gyro(shared: &Arc<Mutex<Shared>>, t: f64, w: [f32; 3]) {
+    if let Ok(mut g) = shared.lock() {
+        if g.gyro.len() >= MAX_GYRO {
+            g.gyro.drain(..MAX_GYRO / 2);
+        }
+        g.gyro.push((t, w));
+    }
 }
 
 pub struct Webcam {
@@ -59,6 +95,7 @@ impl Webcam {
             state: CamState::Starting,
             frame: None,
             fps: 0.0,
+            gyro: Vec::new(),
         }));
         let stop = Arc::new(AtomicBool::new(false));
         // Android: ask for the camera permission from this (main) thread.
@@ -66,6 +103,10 @@ impl Webcam {
         if !std::env::var("EVOBRAIN_FAKE_CAMERA").is_ok_and(|v| v != "0") {
             crate::android_cam::request_permission();
         }
+        // Android: the gyroscope, on its own thread, for undoing the
+        // phone's turn before the motion cells.
+        #[cfg(target_os = "android")]
+        crate::android_gyro::start(shared.clone(), stop.clone());
         let (s, st) = (shared.clone(), stop.clone());
         std::thread::spawn(move || {
             let fake = std::env::var("EVOBRAIN_FAKE_CAMERA").is_ok_and(|v| v != "0");
@@ -92,6 +133,14 @@ impl Webcam {
 
     pub fn fps(&self) -> f32 {
         self.shared.lock().map(|g| g.fps).unwrap_or(0.0)
+    }
+
+    /// Gyroscope readings since the last call (none without a gyroscope).
+    pub fn take_gyro(&self) -> Vec<(f64, [f32; 3])> {
+        self.shared
+            .lock()
+            .map(|mut g| std::mem::take(&mut g.gyro))
+            .unwrap_or_default()
     }
 
     /// The latest frame, if newer than `seen`.
@@ -128,6 +177,7 @@ fn shrink(width: usize, height: usize, rgb: &[u8], seq: u64) -> CamFrame {
         rgba,
         luma,
         seq,
+        t: clock_now(),
     }
 }
 
@@ -141,14 +191,36 @@ fn run_fake(shared: &Arc<Mutex<Shared>>, stop: &Arc<AtomicBool>) -> Result<(), C
     }
     let mut seq = 0u64;
     let mut rgb = vec![0u8; w * h * 3];
+    // `EVOBRAIN_FAKE_CAMERA=turn`: a textured wall, the "phone" sweeping
+    // left and right, with a matching fake gyroscope (y axis, 1 rad = one
+    // frame width), to try undoing the turn on a desktop.
+    let turning = std::env::var("EVOBRAIN_FAKE_CAMERA").is_ok_and(|v| v == "turn");
+    let angle = |t: f32| -0.9 / 1.7 * (t * 1.7).cos();
+    let mut tg = 0.0f64;
     while !stop.load(Ordering::Relaxed) {
         let t = t0.elapsed().as_secs_f32();
+        let pan = if turning { angle(t) } else { 0.0 };
+        if turning {
+            let now = t as f64;
+            while tg <= now {
+                let rate = 0.9 * (tg as f32 * 1.7).sin();
+                push_gyro(shared, clock_now() - (now - tg), [0.0, rate, 0.0]);
+                tg += 0.005;
+            }
+        }
         let inside_out = (t / 5.0) as u32 % 2 == 0;
         let (cx, cy, r) = (160.0 + 100.0 * (t * 0.8).sin(), 120.0, 40.0f32);
         for y in 0..h {
             for x in 0..w {
                 let (dx, dy) = (x as f32 - cx, y as f32 - cy);
-                let mut v = 128u8;
+                let mut v = if turning {
+                    // The wall slides opposite to the turn.
+                    let u = x as f32 / w as f32 + pan;
+                    let s = (u * 23.0).sin() * 0.5 + (u * 61.0 + 1.3).sin() * 0.3;
+                    (128.0 + 90.0 * s) as u8
+                } else {
+                    128u8
+                };
                 if dx * dx + dy * dy <= r * r {
                     let middle = dx.abs() < r * 0.5;
                     v = if middle == inside_out { 244 } else { 49 };

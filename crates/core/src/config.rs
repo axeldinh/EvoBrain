@@ -130,6 +130,11 @@ pub struct Config {
     /// silent (a control: does a lineage use them?).
     #[serde(default = "yes")]
     pub motion_cells: bool,
+    /// The evolved ABCD plasticity rule (`Genome::abcd_rate`) can work.
+    /// Off: every agent's rule rate is held at 0 (a control: does the
+    /// rule help?).
+    #[serde(default = "yes")]
+    pub abcd_rule: bool,
     /// Photo views: each item shows its photo its own way: zoomed in or out
     /// by up to 30%, shifted by up to 20% and mirrored, scaled by this (0 =
     /// every item shows the photo the same way). Towards the camera, where
@@ -257,6 +262,7 @@ impl Default for Config {
             photo_views: 0.0,
             panorama_mix: 1.0,
             motion_cells: true,
+            abcd_rule: true,
             pattern_swap: 0.0,
             moving_share: 1.0,
             wobble_b: 0.0,

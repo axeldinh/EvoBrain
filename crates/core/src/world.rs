@@ -733,6 +733,10 @@ impl World {
         };
         let full_eye = self.full_eye;
         let think = |a: &mut Agent| {
+            if !cfg.abcd_rule {
+                // Control: the evolved rule is switched off for everyone.
+                a.genome.abcd_rate = 0.0;
+            }
             sense(a, &scene, &cfg, full_eye == Some(a.id));
             let reward = a.pending_reward;
             a.pending_reward = 0.0;
@@ -2440,8 +2444,7 @@ mod tests {
         }
         let cfg = w.cfg.clone();
         let cell = cfg.eye_range;
-        let food_pos: Vec<(f32, f32)> =
-            w.food.iter().map(|f| seen_pos(&cfg, f, w.tick)).collect();
+        let food_pos: Vec<(f32, f32)> = w.food.iter().map(|f| seen_pos(&cfg, f, w.tick)).collect();
         let grid = FoodGrid::build(food_pos.iter().copied(), cfg.width, cfg.height, cell);
         let rock_grid = FoodGrid::build(
             w.rocks.iter().map(|r| (r.x, r.y)),
@@ -2464,14 +2467,21 @@ mod tests {
             sense(&mut part, &scene, &cfg, false);
             for &(_, input) in &a.brain.sensor_neurons {
                 let i = input as usize;
-                assert_eq!(full.last_sensors.get(i), part.last_sensors.get(i), "input {i}");
+                assert_eq!(
+                    full.last_sensors.get(i),
+                    part.last_sensors.get(i),
+                    "input {i}"
+                );
             }
             // The middle row (motion cells, mouths) is always drawn.
             for p in 0..eye.cols {
                 let i = N_BODY + eye.slot(p, eye.mid()) * 3;
                 assert_eq!(full.last_sensors[i], part.last_sensors[i]);
             }
-            assert_eq!(full.last_sensors[N_BODY + eye.pixels() * 3..], part.last_sensors[N_BODY + eye.pixels() * 3..]);
+            assert_eq!(
+                full.last_sensors[N_BODY + eye.pixels() * 3..],
+                part.last_sensors[N_BODY + eye.pixels() * 3..]
+            );
             assert_eq!(full.seen, part.seen);
             skipped += part.eye_need.iter().filter(|n| !**n).count();
         }
@@ -2482,7 +2492,11 @@ mod tests {
     fn auto_puts_agents_back_on_a_collapse() {
         use crate::auto::Action;
         use crate::config::Dials;
-        let mut cfg = Config::with_dials(Dials { shape: 1.0, photo: 1.0, ..Dials::default() });
+        let mut cfg = Config::with_dials(Dials {
+            shape: 1.0,
+            photo: 1.0,
+            ..Dials::default()
+        });
         cfg.initial_population = 20;
         let mut w = World::new(cfg, 5);
         let ids: Vec<u64> = w.agents.iter().map(|a| a.id).collect();

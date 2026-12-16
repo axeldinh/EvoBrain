@@ -14,7 +14,7 @@
 
 use crate::brain::Brain;
 use crate::config::Config;
-use crate::genome::{input_pixel, Eye, Genome, CHANNELS, N_BODY};
+use crate::genome::{input_pixel, motion_input, Eye, Genome, CHANNELS, N_BODY};
 use crate::rng::Rng;
 use crate::world::Agent;
 use serde::{Deserialize, Serialize};
@@ -145,6 +145,15 @@ pub struct Watcher {
     /// Motion cells (see `motion`), and the gaze they saw last tick.
     pub motion: crate::motion::MotionEye,
     pub last_gaze: Gaze,
+    /// The phone's own turn (gyroscope), undone before the motion cells
+    /// (see `ego`), when frames come with a time (`look_at`).
+    pub ego: crate::ego::EgoUndo,
+    /// Undo the phone's turn (off: a control, to see the difference).
+    pub undo_turn: bool,
+    /// Smoothed share of the motion cells firing, per tick.
+    pub motion_active: f32,
+    /// The last frame (width, height, grey), for the motion cells.
+    prev_frame: Option<(usize, usize, Vec<u8>)>,
 }
 
 /// A live teaching session: the user taps the object in the picture (a
@@ -216,6 +225,10 @@ impl Watcher {
             bite: Vec::new(),
             motion: Default::default(),
             last_gaze: Gaze::default(),
+            ego: crate::ego::EgoUndo::new(),
+            undo_turn: true,
+            motion_active: 0.0,
+            prev_frame: None,
         }
     }
 
@@ -284,6 +297,23 @@ impl Watcher {
     /// Look at one frame for `ticks` brain ticks (the gaze moves between
     /// them). `reward` goes to dopamine on the first tick.
     pub fn look(&mut self, frame: &Frame, ticks: u32, reward: f32) -> Look {
+        self.look_slid(frame, ticks, reward, 0.0)
+    }
+
+    /// Like `look`, for a frame shot at time `t` (seconds, on the
+    /// gyroscope's clock as best known): the phone's own turn since the
+    /// last frame, as the gyroscope reports it (fed with `ego.gyro`), is
+    /// undone before the motion cells, once calibrated.
+    pub fn look_at(&mut self, frame: &Frame, t: f64, ticks: u32, reward: f32) -> Look {
+        let slid = self.ego.frame(t, frame);
+        let slid = if self.undo_turn { slid } else { 0.0 };
+        self.look_slid(frame, ticks, reward, slid)
+    }
+
+    /// `slid`: how far the scene slid in the picture since the last frame
+    /// by the camera's own turn (share of the width, positive = right),
+    /// undone on the first tick.
+    fn look_slid(&mut self, frame: &Frame, ticks: u32, reward: f32, slid: f32) -> Look {
         let mut spikes = 0;
         for t in 0..ticks.max(1) {
             camera_retina(
@@ -297,15 +327,50 @@ impl Watcher {
             // copy), so only what changed in the frame fires.
             let cols = self.eye.cols;
             let now: Vec<f32> = (0..cols).map(|p| self.inputs[N_BODY + p * 3]).collect();
-            let (g, g0) = (self.gaze, self.last_gaze);
-            self.motion.update(
-                &now,
-                |p| {
-                    let fx = g.x - g.width / 2.0 + g.width * (p as f32 + 0.5) / cols as f32;
-                    (fx - (g0.x - g0.width / 2.0)) / (g0.width / cols as f32) - 0.5
-                },
-                &mut self.inputs,
-            );
+            // What each column would see if nothing moved by itself: the
+            // last frame, seen again through this gaze, shifted back by the
+            // phone's own turn (the gaze's pan and zoom are undone exactly
+            // that way too: an efference copy). Between ticks on the same
+            // frame nothing moved at all.
+            let g = self.gaze;
+            let expected: Vec<f32> = if t > 0 {
+                now.clone()
+            } else if let Some((pw, ph, pl)) = self
+                .prev_frame
+                .as_ref()
+                .filter(|(pw, ph, _)| *pw == frame.width && *ph == frame.height)
+            {
+                let mut buf = vec![0.0; self.eye.pixels() * 3];
+                let back = Gaze {
+                    x: g.x - slid,
+                    width: g.width,
+                };
+                let old = Frame {
+                    width: *pw,
+                    height: *ph,
+                    luma: pl,
+                };
+                camera_retina(&old, back, self.eye, self.adapt, &mut buf);
+                (0..cols)
+                    .map(|p| {
+                        let fx = back.x - g.width / 2.0 + g.width * (p as f32 + 0.5) / cols as f32;
+                        if (0.0..=1.0).contains(&fx) {
+                            buf[p * 3]
+                        } else {
+                            f32::NAN
+                        }
+                    })
+                    .collect()
+            } else {
+                vec![f32::NAN; cols]
+            };
+            self.motion.compare(&now, &expected, &mut self.inputs);
+            let firing = (0..cols)
+                .flat_map(|p| [motion_input(p, 0), motion_input(p, 1)])
+                .filter(|&i| self.inputs.get(i).is_some_and(|v| *v > 0.0))
+                .count();
+            let share = firing as f32 / (2 * cols).max(1) as f32;
+            self.motion_active = self.motion_active * 0.98 + 0.02 * share;
             self.last_gaze = self.gaze;
             let m = self.brain.step(
                 &self.genome,
@@ -337,6 +402,14 @@ impl Watcher {
         }
         self.frames += 1;
         self.spikes += spikes as u64;
+        let mut keep = self
+            .prev_frame
+            .take()
+            .map(|(_, _, v)| v)
+            .unwrap_or_default();
+        keep.clear();
+        keep.extend_from_slice(frame.luma);
+        self.prev_frame = Some((frame.width, frame.height, keep));
         Look {
             spikes,
             motors: self.motors,
@@ -488,6 +561,71 @@ mod tests {
             g.steer(0.0, 1.0, &cfg);
         }
         assert!((g.x - g.width / 2.0).abs() < 1e-6, "{g:?}");
+    }
+
+    #[test]
+    fn the_phones_turn_is_undone_before_the_motion_cells() {
+        let mut w = crate::World::new(Config::at_level(34), 3);
+        for _ in 0..50 {
+            w.step();
+        }
+        let a = w.agents[0].clone();
+        let (fw, fh) = (160, 90);
+        // A still, textured room; the phone sweeps left and right about
+        // its y axis (1 rad = 1.1 frame widths, picture slides the other way).
+        // With `item`, a dark object drifts across the room by itself.
+        let wall = |x0: f32, item: Option<f32>| {
+            frame(fw, fh, |x, _| {
+                let u = x0 + x as f32 / fw as f32;
+                if item.is_some_and(|c| (u - c).abs() < 0.06) {
+                    return 30;
+                }
+                let t = (u * 23.0).sin() * 0.5 + (u * 61.0 + 1.3).sin() * 0.3;
+                (128.0 + 100.0 * t).clamp(0.0, 255.0) as u8
+            })
+        };
+        let rate = |t: f64| 1.2 * (t * 2.3).sin() as f32;
+        let angle = |t: f64| (-1.2 / 2.3 * (t * 2.3).cos()) as f32;
+        let run = |undo: bool, item: bool| -> (f32, Option<crate::ego::Calibration>) {
+            let mut wt = Watcher::new(&a, &w.cfg);
+            wt.undo_turn = undo;
+            let mut tg = 0.0f64;
+            let mut late = Vec::new();
+            for k in 0..400 {
+                let t = 0.1 + k as f64 / 30.0;
+                while tg <= t + 0.02 {
+                    wt.ego.gyro(tg, [0.0, rate(tg), 0.0]);
+                    tg += 0.005;
+                }
+                // The object stays in view: it rides along with the
+                // gaze's room position, drifting ±0.1 by itself.
+                let x0 = 1.1 * angle(t);
+                let it = item.then(|| x0 + 0.5 + 0.1 * (t * 3.7).sin() as f32);
+                let luma = wall(x0, it);
+                let f = Frame {
+                    width: fw,
+                    height: fh,
+                    luma: &luma,
+                };
+                wt.look_at(&f, t, 1, 0.0);
+                if k >= 300 {
+                    late.push(wt.motion_active);
+                }
+            }
+            (late.iter().sum::<f32>() / late.len() as f32, wt.ego.calib)
+        };
+        let (on, calib) = run(true, false);
+        let (off, _) = run(false, false);
+        let (item, _) = run(true, true);
+        let c = calib.expect("calibrated");
+        eprintln!("motion cells firing: undone {on:.3}, not undone {off:.3}, undone with a drifting object {item:.3}, {c:?}");
+        assert_eq!(c.axis, 1);
+        assert!(off > 0.2, "turning lights the motion cells: {off}");
+        assert!(on < off * 0.1, "undone: {on} vs {off} {c:?}");
+        assert!(
+            item > on * 3.0,
+            "what moves by itself still fires: {item} vs {on}"
+        );
     }
 
     #[test]

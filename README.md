@@ -33,7 +33,8 @@ The genome does not list synapses. It holds rules for growing a brain:
   predicts how the view slides: an efference copy), so a still world is
   silent and what moves lights up. A sensor sheet can read them (channels
   4 and 5, brightening and darkening, next to red, green and blue); the
-  camera eye undoes the gaze's own pan and zoom the same way. Setting
+  camera eye undoes the gaze's own pan and zoom the same way, and on the
+  phone also the phone's own turn (gyroscope, see Camera below). Setting
   `motion_cells` (on by default) silences them, for controls. Stats:
   share of sensors that are motion cells (Eyes page).
 - **Sensor sheets**: one gene for a whole row of sensor neurons on one
@@ -79,7 +80,8 @@ The genome does not list synapses. It holds rules for growing a brain:
   Hebbian (A > 0), anti-Hebbian, decay (D < 0)… 30% of founders have it
   on; it switches on or off by mutation. Stats (Learning page): share of
   agents with the rule on, mean coefficients, rate and weight change per
-  synapse.
+  synapse. Setting `abcd_rule` (on by default) holds every agent's rule
+  rate at 0, for controls (`--set abcd_rule=false`).
 - **Self-adjusting thresholds** (homeostasis): each spike raises a
   neuron's threshold a little, and the extra fades (genes `homeo_plus`,
   `homeo_tau`). Busy neurons calm down, quiet ones wake up, so Hebbian
@@ -537,7 +539,29 @@ spikes per frame, zoom and wheels, and two buttons, Good and Bad, that
 give it dopamine. The camera starts only when you press Start camera;
 nothing is recorded or saved. `EVOBRAIN_FAKE_CAMERA=1` replaces the
 webcam with a synthetic one (an object sliding on a grey wall, switching
-between the two level-20 patterns every 5 s), on any platform.
+between the two level-20 patterns every 5 s), on any platform;
+`EVOBRAIN_FAKE_CAMERA=turn` puts it on a textured wall that sweeps left
+and right as if the phone turned, with a matching fake gyroscope.
+
+**The phone's own turn, undone** (Android): when you turn the phone, the
+whole picture slides and every motion cell would fire. The app reads the
+gyroscope (NDK sensor API, no permission) and, before the motion cells,
+undoes the slide the turn caused, as the arena undoes the body's turn:
+the last frame is sampled again through the gaze shifted back, so a still
+room stays silent and only what moves by itself fires. Nothing about the
+phone is assumed: which gyroscope axis slides the picture (portrait or
+landscape), its sign, how many frame widths a radian is (field of view)
+and the delay between the gyroscope's and the camera's clocks (up to
+200 ms) are learned from the camera itself, by matching each frame's
+column profile with the last one and fitting the turn that predicts the
+slide best (`evobrain_core::ego`); it takes about 30 frames of turning the
+phone a little, and slowly re-learns (e.g. after turning to landscape).
+Stats under the picture: share of motion cells firing, slide left after
+undoing (% of the width per frame), how much turn was undone, the axis,
+scale, delay and fit (r) learned; **Undo turn** switches it off to
+compare. In tests, a still textured room swept by the phone lights 35% of
+the motion cells without undoing and 1% with it, while an object drifting
+by itself still lights 11%.
 
 **Teaching live**: tap the object in the picture (or drag across it) to
 mark it and say "that one" (+ dopamine); Good and Bad still work. The
