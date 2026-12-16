@@ -170,7 +170,8 @@ half, and the share of meals eaten on the hard half.
 **Auto level with dials.** When the population has settled (no
 newcomers, steady size, selectivity above the bar and no longer rising),
 auto level raises the next dial and watches for a collapse; if one comes,
-it goes back.
+it goes back, and puts back the agents it had just before the step (see
+Auto level below).
 - **Which dial:** a dial you already started (above 0, below 1) is
   finished first, and photo likeness counts as started once photo is at 1.
   Otherwise the order is the path that has worked: shape → photo → photo
@@ -326,9 +327,16 @@ after at least *Ticks per level* (200k by default) at the level. Then it
 watches the new level for 150k ticks: if the population needs newcomers or
 falls below 40% of what it was, it steps back down and waits twice as long
 before the next try (×4, ×8 after more failures). A smaller population at
-a harder level is expected and is not a collapse. Like a level change by
-hand, it only changes the world, and it depends only on the world's state,
-so runs stay reproducible. A level picked by hand resets its count.
+a harder level is expected and is not a collapse.
+
+**Agents put back.** Before each step up the world keeps a copy of its
+agents. On a collapse it puts them back along with the old level or dials,
+as if the step had not happened (what "save, try, reload" did by hand), so
+a failed step costs no lineage. The toast says so, and the Auto level
+chart counts it ("agents put back"; stats column `auto_rollbacks`). The
+copy is not saved in the world file: a world saved during a trial goes
+back by its level or dials only. Otherwise the history depends only on the
+world's state, so runs stay reproducible. A level picked by hand resets its count.
 
 **Auto boost** (Settings › Auto boost; CLI `--set auto_boost=true`; off
 by default) helps the brains when the population is settled but stuck
@@ -556,7 +564,7 @@ the simulation.
 | Learning | accuracy of an agent's first 5 meals vs later meals, accuracy right after a colour flip, synapses grown/pruned, share of learning without reward, Hebbian mix, homeostasis and normalisation genes, childhood length and share of children, learning/growth/mutation-rate genes | Do brains learn within a lifetime, and from what? |
 | Offspring | share of the dead that had a child, children per dead agent, old age vs starvation, lifespan, reproduction genes, biggest family, newcomers (copies, random) and the share of the living descending from random newcomers | Who passes on their genes, and how? |
 | Brains | genome length (genes vs neurons), receptive fields (share of hidden neurons fed by the eye, their width, light-and-dark ones), tiled layers, neurons, synapses, synapse work (updates per agent per tick vs. all synapses), hidden types, share of energy spent on the brain, firing rate, inhibitory share | What do the brains look like and what do they cost, in energy and in computer time? |
-| Eyes | level, auto level (steps up, back down, share of the way to the next step), auto boosts with food regrowth and neuron cost, eye rows, share of sensors off the middle row, sheet rows, photos and panorama, one-pixel cue left (how much a single pixel still tells the kinds apart), sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
+| Eyes | level, auto level (steps up, back down, agents put back, share of the way to the next step), auto boosts with food regrowth and neuron cost, eye rows, share of sensors off the middle row, sheet rows, photos and panorama, one-pixel cue left (how much a single pixel still tells the kinds apart), sensor sheets (per agent, columns), share of sensors in sheets, sensor neurons and pixels read, colour channels read, centre vs periphery, inhibitory sensors, body senses, what there is to see (mean difference between a pixel and the empty background) | What do the eyes look at, and how much is there to see? |
 
 **Selectivity** (Overview) = (edible meals / poison meals) ÷ (edible lying /
 poison lying): ×1 means no preference. It is the number to watch, because

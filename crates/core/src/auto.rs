@@ -21,9 +21,13 @@
 //! across dial steps (`Config::boosts`), and so are values set by hand
 //! (`Config::pins`).
 //!
-//! Like a level change by hand, this only changes the world, never the
-//! agents, and it depends only on the world's state: the same seed or save
-//! file still gives the same history.
+//! Rollback: before each step up the world keeps a copy of its agents
+//! (`World::checkpoint`). If the step collapses, the agents are put back
+//! along with the old level or dials, as if the step had not happened (by
+//! hand this was "save, try, reload"). The copy is not saved in the world
+//! file: a world saved during a trial and loaded again goes back by its
+//! level or dials only. Otherwise the history depends only on the world's
+//! state: the same seed or save file still gives the same history.
 
 use crate::config::{Config, MAX_LEVEL};
 use serde::{Deserialize, Serialize};
@@ -127,6 +131,9 @@ pub struct AutoLevel {
     pub step: f32,
     #[serde(default)]
     pub streak: u32,
+    /// Collapses undone by putting the agents back (see `World::checkpoint`).
+    #[serde(default)]
+    pub rollbacks: u64,
 }
 
 /// Dial steps: first size, smallest (after collapses), biggest (after

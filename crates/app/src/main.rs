@@ -744,11 +744,12 @@ fn charts(tab: Tab) -> Vec<Chart> {
             ),
             chart(
                 "Auto level",
-                "Settings › Auto level: steps up, and back down after a collapse",
+                "Settings › Auto level: steps up, back down after a collapse, agents put back",
                 Count,
                 vec![
                     s("up", GREEN, |w| Some(w.auto_steps_up as f32)),
                     s("back down", RED, |w| Some(w.auto_steps_down as f32)),
+                    dashed("agents put back", AMBER, |w| Some(w.auto_rollbacks as f32)),
                     dashed("dial step ×100", DIM, |w| w.dials_on.then_some(w.auto_step * 100.0)),
                 ],
             ),
@@ -1534,6 +1535,7 @@ impl App {
         let level_before = self.world.cfg.level;
         let dials_before = self.world.cfg.dials;
         let boosts_before = self.world.auto.boosts;
+        let rollbacks_before = self.world.auto.rollbacks;
         loop {
             if steps != 0 && done >= steps {
                 break;
@@ -1566,8 +1568,11 @@ impl App {
                 self.next.boosts = c.boosts;
                 self.next.set_dials(d);
                 self.save_settings();
+                let back = self.world.auto.rollbacks != rollbacks_before;
                 let how = if d.position() >= d0.position() {
                     "settled, up to"
+                } else if back {
+                    "collapse, agents put back ·"
                 } else {
                     "collapse, back to"
                 };
@@ -1577,8 +1582,11 @@ impl App {
             self.next.apply_level(level);
             self.save_settings();
             let (name, _) = level_info(level);
+            let back = self.world.auto.rollbacks != rollbacks_before;
             let how = if level > level_before {
                 "settled, up to"
+            } else if back {
+                "collapse, agents put back, back to"
             } else {
                 "collapse, back to"
             };
