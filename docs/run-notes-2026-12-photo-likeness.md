@@ -46,3 +46,29 @@ The lineage that took up the new rows is the one that survived 0.85; the one tha
 ## Next
 - Grow the eye first: rows on from the start of the photo path (likeness 0), and longer steps (≥800k) near the end, where the cue runs out.
 - Make the eye's size cheaper or evolvable so it can grow when it pays.
+
+## Eye first: 5 rows from the start of the photo path
+Old level-7 lineages, photo 1, **5 eye rows from the first step**, steps of 400k ticks (likeness 0, 0.33) then 800k (0.67, 0.8, 0.9, 1):
+
+| likeness | seed 1 | seed 2 |
+|---|---|---|
+| 0 | ×9.8 | ×7.4 |
+| 0.33 | ×6.7 | ×5.2 |
+| 0.67 | ×2.7 | ×2.4 |
+| 0.8 | ×1.5 (survives) | ×1.4 (survives) |
+| 0.9 | collapse | collapse |
+| 1 (from the dead 0.9 worlds) | collapse | collapse |
+
+Rows from the start got both seeds one step further than before (0.8, where the 1-row ladder died at 0.85). But probes of the frozen likeness-0.8 brains are ×1.6 at 0.8, ×1.1 at 0.9, and ×0.68 and ×0.81 at 1. At likeness 1 they still prefer the cup, so they still go by brightness, not the picture.
+- Seed 1 never used the extra rows (no sensors off the middle row, 3.4 pixels read).
+- Seed 2 used some (15% of sensors off the middle row, 10.8 pixels read).
+
+## What this says
+- Each step of likeness removes brightness, and the lineages keep tracking what is left of it rather than switching to the picture.
+- Rows help only a little, and only if they are taken up.
+- The shape ladder worked because the last cue standing (bright–dark–bright vs dark–bright–dark) is a simple arrangement 12 pixels can carry. A cat vs a same-grey cup at 12 columns is not.
+
+Candidates:
+- a wider eye (24–48 columns; a new world) on this same path;
+- photos that are easier as pictures (two objects with clearly different shapes);
+- many more ticks per step near the end (auto level, on the Mac, overnight).
