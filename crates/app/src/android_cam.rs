@@ -166,6 +166,7 @@ extern "C" {
     fn AImage_delete(img: *mut AImage);
     fn AImage_getWidth(img: *const AImage, w: *mut i32) -> media_status_t;
     fn AImage_getHeight(img: *const AImage, h: *mut i32) -> media_status_t;
+    fn AImage_getTimestamp(img: *const AImage, ts: *mut i64) -> media_status_t;
     fn AImage_getPlaneData(
         img: *const AImage,
         plane: i32,
@@ -290,6 +291,22 @@ unsafe fn plane<'a>(img: *const AImage, p: i32) -> Option<(&'a [u8], usize, usiz
     ))
 }
 
+/// When the image was shot, on the gyroscope's clock (seconds since boot).
+/// Camera timestamps are usually on that clock; where they are not (a
+/// different time base), the arrival time stands in, and the gyroscope
+/// calibration learns the delay (`evobrain_core::ego`).
+unsafe fn shot_time(img: *const AImage) -> f64 {
+    let now = crate::android_gyro::boot_time();
+    let mut ts = 0i64;
+    if AImage_getTimestamp(img, &mut ts) == 0 && ts > 0 {
+        let t = ts as f64 * 1e-9;
+        if (now - t).abs() < 0.5 {
+            return t;
+        }
+    }
+    now
+}
+
 /// One YUV image to an upright, scaled-down frame. `rot` = clockwise
 /// rotation that makes the image upright (0, 90, 180, 270).
 unsafe fn convert(img: *mut AImage, rot: i32, seq: u64) -> Option<CamFrame> {
@@ -336,6 +353,7 @@ unsafe fn convert(img: *mut AImage, rot: i32, seq: u64) -> Option<CamFrame> {
         rgba,
         luma,
         seq,
+        t: shot_time(img),
     })
 }
 

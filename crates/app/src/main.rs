@@ -8,6 +8,8 @@
 
 #[cfg(target_os = "android")]
 mod android_cam;
+#[cfg(target_os = "android")]
+mod android_gyro;
 mod share;
 mod webcam;
 
@@ -3967,8 +3969,22 @@ fn draw_camera(app: &mut App, r: Rect, u: f32) {
     });
     if app.cam.watcher.is_none() || (app.selected.is_some() && want != app.cam.agent) {
         if let Some(a) = want.and_then(|id| app.world.agents.iter().find(|a| a.id == id)) {
-            app.cam.watcher = Some(Watcher::new(a, &app.world.cfg));
+            let mut wt = Watcher::new(a, &app.world.cfg);
+            // The phone's calibration belongs to the phone, not the brain.
+            if let Some(old) = app.cam.watcher.take() {
+                wt.ego = old.ego;
+                wt.undo_turn = old.undo_turn;
+            }
+            app.cam.watcher = Some(wt);
             app.cam.agent = Some(a.id);
+        }
+    }
+
+    // Gyroscope readings, for undoing the phone's own turn.
+    let gyro = cam.take_gyro();
+    if let Some(wt) = app.cam.watcher.as_mut() {
+        for (t, w) in gyro {
+            wt.ego.gyro(t, w);
         }
     }
 
@@ -3996,7 +4012,7 @@ fn draw_camera(app: &mut App, r: Rect, u: f32) {
                 height: f.height,
                 luma: &f.luma,
             };
-            wt.look(&frame, CAM_TICKS, app.cam.reward);
+            wt.look_at(&frame, f.t, CAM_TICKS, app.cam.reward);
             app.cam.reward = 0.0;
             let now = get_time();
             let dt = (now - app.cam.last_look).max(1e-3) as f32;
@@ -4142,6 +4158,60 @@ fn draw_camera(app: &mut App, r: Rect, u: f32) {
     );
     txt_c(&fit(&line, small, false, w), x0, y, small, TEXT, false);
     y += u * 1.0;
+
+    // Motion cells, and the phone's own turn undone before them.
+    let eg = &wt.ego;
+    let turn = if !eg.has_gyro(webcam::clock_now()) && eg.samples == 0 {
+        "no gyroscope".to_string()
+    } else if !wt.undo_turn {
+        "phone turn: not undone (control)".to_string()
+    } else if let Some(c) = eg.calib {
+        format!(
+            "phone turn undone {:.1}% of width per frame (axis {}, {:.2} widths/rad, delay {:.0} ms, r {:.2})",
+            eg.mean_undone * 100.0,
+            ["x", "y", "z"][c.axis],
+            c.gain.abs(),
+            -c.offset * 1000.0,
+            c.r.abs(),
+        )
+    } else {
+        let r = eg.candidate().map_or(0.0, |c| c.r.abs());
+        format!(
+            "phone turn: learning ({:.0}/{:.0} frames, r {:.2}; turn the phone a little)",
+            eg.measured.min(evobrain_core::ego::MIN_FRAMES),
+            evobrain_core::ego::MIN_FRAMES,
+            r
+        )
+    };
+    let line = format!(
+        "motion cells firing {:.1}% · picture slide left {:.1}% per frame · {turn}",
+        wt.motion_active * 100.0,
+        eg.mean_left * 100.0,
+    );
+    let tb = Rect::new(x0 + w - u * 6.0, y - u * 0.55, u * 6.0, u * 1.3);
+    txt_c(
+        &fit(&line, small, false, w - u * 6.5),
+        x0,
+        y,
+        small,
+        TEXT,
+        false,
+    );
+    let undo_label = if wt.undo_turn {
+        "Undo turn: on"
+    } else {
+        "Undo turn: off"
+    };
+    let flip = button(tb, undo_label, small, wt.undo_turn);
+    y += u * 1.1;
+    if flip {
+        if let Some(wt) = app.cam.watcher.as_mut() {
+            wt.undo_turn = !wt.undo_turn;
+        }
+    }
+    let Some(wt) = app.cam.watcher.as_ref() else {
+        return;
+    };
 
     // The teaching session.
     let ss = &wt.session;

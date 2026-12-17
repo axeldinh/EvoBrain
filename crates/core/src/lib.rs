@@ -12,11 +12,14 @@
 //! * [`auto`]: raises the level by itself once the population settles.
 //! * [`photo`]: photos as items and panorama backgrounds.
 //! * [`motion`]: the retina's motion cells (brightening / darkening).
+//! * [`ego`]: undoes the phone's own turn (gyroscope) before the motion
+//!   cells, calibrated from the camera itself.
 
 pub mod auto;
 pub mod brain;
 pub mod camera;
 pub mod config;
+pub mod ego;
 pub mod genome;
 pub mod motion;
 pub mod photo;

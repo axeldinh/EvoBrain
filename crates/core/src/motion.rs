@@ -41,17 +41,34 @@ impl MotionEye {
     pub fn update(&mut self, now: &[f32], prev_col: impl Fn(usize) -> f32, senses: &mut [f32]) {
         let cols = now.len().min(MAX_EYE_COLS);
         let have = self.prev.len() == now.len();
-        for p in 0..cols {
-            let mut d = 0.0;
-            if have {
+        let expected: Vec<f32> = (0..cols)
+            .map(|p| {
+                if !have {
+                    return f32::NAN;
+                }
                 let q = prev_col(p);
                 if q >= -0.5 && q <= cols as f32 - 0.5 {
                     let q = q.clamp(0.0, (cols - 1) as f32);
                     let (i, t) = (q as usize, q.fract());
                     let j = (i + 1).min(cols - 1);
-                    d = now[p] - (self.prev[i] * (1.0 - t) + self.prev[j] * t);
+                    self.prev[i] * (1.0 - t) + self.prev[j] * t
+                } else {
+                    f32::NAN
                 }
-            }
+            })
+            .collect();
+        self.compare(now, &expected, senses);
+    }
+
+    /// Like `update`, with what each column should see if nothing moved by
+    /// itself given directly (NaN = no estimate: silent). The camera eye
+    /// samples the last frame again through the shifted gaze, which is
+    /// exact where interpolating between coarse columns is not.
+    pub fn compare(&mut self, now: &[f32], expected: &[f32], senses: &mut [f32]) {
+        let cols = now.len().min(MAX_EYE_COLS);
+        for p in 0..cols {
+            let e = expected.get(p).copied().unwrap_or(f32::NAN);
+            let d = if e.is_nan() { 0.0 } else { now[p] - e };
             let m = ((d.abs() - DEADZONE).max(0.0) * GAIN).min(1.0);
             let (on, off) = if d > 0.0 { (m, 0.0) } else { (0.0, m) };
             if let Some(v) = senses.get_mut(motion_input(p, 0)) {

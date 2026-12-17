@@ -625,7 +625,13 @@ impl Genome {
 
     /// [`Genome::mutated`] for an eye of `rows` rows: new single sensors
     /// can read any pixel of it, not only the middle row.
-    pub fn mutated_rows(&self, rng: &mut Rng, max_neurons: usize, px: usize, rows: usize) -> Genome {
+    pub fn mutated_rows(
+        &self,
+        rng: &mut Rng,
+        max_neurons: usize,
+        px: usize,
+        rows: usize,
+    ) -> Genome {
         let mut g = self.clone();
         g.mutate_rows(rng, max_neurons, px, rows);
         g
@@ -1041,7 +1047,10 @@ mod tests {
         };
         assert_eq!(count(1).1, 0, "a 1D eye has only the middle row");
         let (on, off) = count(5);
-        assert!(off > on, "most of a 5-row eye is off the middle row: {on} on, {off} off");
+        assert!(
+            off > on,
+            "most of a 5-row eye is off the middle row: {on} on, {off} off"
+        );
     }
 
     #[test]
